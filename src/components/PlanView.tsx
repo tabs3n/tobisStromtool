@@ -1,11 +1,10 @@
 import { DIRECT, useStore } from '../store';
-import type { Distributor, FixtureType, Outlet, PhaseId, PlugBox } from '../types';
+import type { DistTemplate, Distributor, FixtureType, Outlet, PhaseId, PlugBox } from '../types';
 import { PHASES } from '../types';
 import {
   fmtA,
   fmtW,
   fmtWattPlain,
-  outletBreakerWatt,
   outletName,
   statusColor,
   type BoxResult,
@@ -22,13 +21,20 @@ import {
 } from '../lib/defaults';
 import { MenuButton, NumInput, TextInput } from './ui';
 
+/** "2× CEE 32 A (3~) · 3× Schuko 16 A" – gleiche Stecker zusammengefasst. */
+function outletSummary(tpl: DistTemplate): string {
+  const counts = new Map<string, number>();
+  for (const o of tpl.outlets) counts.set(o.connector, (counts.get(o.connector) ?? 0) + o.count);
+  return [...counts].map(([connector, n]) => `${n}× ${connectorLabel(connector)}`).join(' · ');
+}
+
 /** Auswahlliste der Verteiler-Vorlagen (eingebaut + eigene). */
 function useTemplateItems(onPick: (templateId: string) => void) {
   const templates = useStore((s) => s.project.templates);
   return allTemplates({ templates }).map((tpl, i) => ({
     label: tpl.name,
     hint: tpl.outlets.length
-      ? tpl.outlets.map((o) => `${o.count}× ${connectorLabel(o.connector)}`).join(' · ')
+      ? outletSummary(tpl)
       : tpl.plugboxes
         ? `${tpl.plugboxes} Plugboxen`
         : undefined,
@@ -59,11 +65,14 @@ function DistributorCard({
   dist,
   result,
   parentLabel,
+  threePhaseSupply = true,
 }: {
   dist: Distributor;
   result: ProjectResult;
   /** Gesetzt bei Unterverteilern: Name des Abgangs, an dem er hängt. */
   parentLabel?: string;
+  /** false, wenn der Verteiler an einem einphasigen Abgang hängt. */
+  threePhaseSupply?: boolean;
 }) {
   const res = result.distributors.get(dist.id)!;
   const isChild = parentLabel !== undefined;
@@ -112,7 +121,7 @@ function DistributorCard({
                 if (preset) {
                   update(dist.id, {
                     maxAmpsPerPhase: preset.amps,
-                    maxWatt: budgetFromAmps(preset.amps, project),
+                    maxWatt: budgetFromAmps(preset.amps, project, threePhaseSupply),
                   });
                 }
               }}
@@ -122,7 +131,10 @@ function DistributorCard({
               {SUPPLY_PRESETS.map((p) => (
                 <option key={p.label} value={p.label}>
                   {p.label} ·{' '}
-                  {(budgetFromAmps(p.amps, project) / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} kW
+                  {(budgetFromAmps(p.amps, project, threePhaseSupply) / 1000).toLocaleString('de-DE', {
+                    maximumFractionDigits: 1,
+                  })}{' '}
+                  kW
                 </option>
               ))}
             </select>
@@ -277,6 +289,7 @@ function DistributorCard({
                   key={o.child.id}
                   dist={o.child}
                   result={result}
+                  threePhaseSupply={!!o.threePhase}
                   parentLabel={`${directOutletName(dist, o)} (${connectorLabel(o.connector)})`}
                 />
               ),
@@ -353,6 +366,7 @@ function PlugBoxCard({
           }}
           min={1}
           max={48}
+          commitOnBlur
           style={{ width: 48 }}
           title="Anzahl der Abgänge dieser Plugbox"
         />
@@ -425,13 +439,10 @@ function OutletRow({
   const selectOutlet = useStore((s) => s.selectOutlet);
   const updateOutlet = useStore((s) => s.updateOutlet);
   const attachChild = useStore((s) => s.attachChild);
-  const voltage = useStore((s) => s.project.voltage);
-  const cosPhi = useStore((s) => s.project.cosPhi);
   const templateItems = useTemplateItems((id) => attachChild(dist.id, outlet.id, id));
 
-  const breakerWatt = outletBreakerWatt(outlet, { voltage, cosPhi });
   const fillPct = Math.min(100, or.pctOfBreaker);
-  const limitPct = breakerWatt > 0 && outlet.maxWatt > 0 ? Math.min(100, (outlet.maxWatt / breakerWatt) * 100) : null;
+  const limitPct = or.targetPct;
   const fxById = new Map(fixtures.map((f) => [f.id, f]));
   const isDirect = boxId === DIRECT;
 

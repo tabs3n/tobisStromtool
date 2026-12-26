@@ -4,7 +4,6 @@ import { cloudConfigured, createCloudProject, getPassword } from '../lib/cloud';
 import { setCloudHash } from '../lib/useCloudSync';
 import { fmtW, type ProjectResult } from '../lib/calc';
 import { pickProjectFile, saveProjectFile } from '../lib/projectFile';
-import { exportPlanPdf } from '../lib/pdf';
 import { MenuButton, TextInput } from './ui';
 
 const CLOUD_LABEL = {
@@ -27,6 +26,20 @@ export function TopBar({ result }: { result: ProjectResult }) {
   const setBrowserOpen = useStore((s) => s.setBrowserOpen);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  async function exportPdf() {
+    setExporting(true);
+    try {
+      // Erst bei Bedarf laden – hält den App-Start klein.
+      const { exportPlanPdf } = await import('../lib/pdf');
+      await exportPlanPdf(project);
+    } catch (e) {
+      alert(`PDF-Export fehlgeschlagen:\n${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function share() {
     try {
@@ -147,8 +160,8 @@ export function TopBar({ result }: { result: ProjectResult }) {
           ...(cloudId ? [{ label: 'Offline weiterarbeiten', onClick: () => setCloudHash(null) }] : []),
         ]}
       />
-      <button className="btn primary" onClick={() => exportPlanPdf(project)}>
-        PDF
+      <button className="btn primary" disabled={exporting} onClick={() => void exportPdf()}>
+        {exporting ? '…' : 'PDF'}
       </button>
     </div>
   );

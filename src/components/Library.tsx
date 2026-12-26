@@ -114,8 +114,9 @@ export function CableLibrary() {
     <div className="card">
       <h2>Kabeltypen</h2>
       <p className="hint">
-        Querschnitt und Aderzahl bestimmen den Spannungsfall. Ab 4 Adern wird mit der Drehstromformel gerechnet
-        (√3 · L · I · cos φ / (κ · A)), darunter mit der Wechselstromformel (2 · L · I · cos φ / (κ · A)).
+        Querschnitt und Aderzahl bestimmen den Spannungsfall. Ab 4 Adern wird als Drehstrom gerechnet, inklusive
+        Rückstrom über den Neutralleiter bei Schieflast. 1 Ader steht für einen Satz Einzeladern (Powerlock) und
+        zählt ebenfalls als Drehstrom. Bei 2 oder 3 Adern liegt die ganze Box auf einer Phase.
       </p>
       <table className="list">
         <thead>

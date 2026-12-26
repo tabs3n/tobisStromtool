@@ -77,6 +77,13 @@ export interface Distributor {
   note?: string;
 }
 
+/** Abgangswerte in einer Vorlage; fehlende Werte kommen vom Stecker bzw. aus den Projektvorgaben. */
+export interface TemplateOutlet {
+  breakerAmps?: number;
+  maxWatt?: number;
+  phase?: PhaseId;
+}
+
 /** Vorlage für einen Verteilertyp (eingebaut oder selbst gespeichert). */
 export interface DistTemplate {
   id: string;
@@ -85,8 +92,10 @@ export interface DistTemplate {
   /** Absicherung je Phase (A). */
   maxAmpsPerPhase: number;
   /** Ausgänge in Reihenfolge, z. B. 2 × cee32-3p, 6 × cee16-3p, 3 × schuko. */
-  outlets: { connector: string; count: number }[];
+  outlets: ({ connector: string; count: number } & TemplateOutlet)[];
   plugboxes: number;
+  /** Abgänge je Plugbox; fehlt bei eingebauten und älteren Vorlagen. */
+  boxes?: TemplateOutlet[][];
 }
 
 export interface CableType {

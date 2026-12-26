@@ -1,16 +1,19 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
-import type { CableType, DistTemplate, Distributor, FixtureType, Outlet, PlugBox, Project } from './types';
+import type { CableType, Distributor, FixtureType, Outlet, PlugBox, Project } from './types';
 import {
   allTemplates,
+  budgetFromAmps,
   BUILTIN_TEMPLATES,
   createEmptyProject,
   makeDirectOutlet,
   makeDistributorFromTemplate,
   makeOutlet,
   makePlugBox,
+  nextDistributorName,
   nextPlugBoxName,
+  templateFromDistributor,
 } from './lib/defaults';
 import { findDistributor, flattenDistributors } from './lib/tree';
 import { normalizeProject } from './lib/projectFile';
@@ -175,8 +178,7 @@ export const useStore = create<StoreState>()(
       addDistributor: (templateId = 'tpl_plugbox') =>
         set((s) => {
           const tpl = allTemplates(s.project).find((x) => x.id === templateId) ?? BUILTIN_TEMPLATES[0];
-          const n = flattenDistributors(s.project).length + 1;
-          const name = tpl.id === 'tpl_plugbox' ? `Avo${n}` : `Vt${n}`;
+          const name = nextDistributorName(s.project, tpl.id === 'tpl_plugbox' ? 'Avo' : 'Vt');
           s.project.distributors.push(makeDistributorFromTemplate(tpl, name, s.project));
         }),
 
@@ -193,7 +195,7 @@ export const useStore = create<StoreState>()(
           const { outlet } = locate(s.project, distId, DIRECT, outletId);
           if (!outlet || outlet.child) return;
           const tpl = allTemplates(s.project).find((x) => x.id === templateId) ?? BUILTIN_TEMPLATES[0];
-          const name = `Vt${flattenDistributors(s.project).length + 1}`;
+          const name = nextDistributorName(s.project, 'Vt');
           outlet.child = makeDistributorFromTemplate(tpl, name, s.project, {
             amps: outlet.breakerAmps,
             threePhase: !!outlet.threePhase,
@@ -205,21 +207,7 @@ export const useStore = create<StoreState>()(
         set((s) => {
           const { dist } = locate(s.project, distId);
           if (!dist) return;
-          const outlets: DistTemplate['outlets'] = [];
-          for (const o of dist.outlets) {
-            const key = o.connector ?? 'schuko';
-            const last = outlets[outlets.length - 1];
-            if (last && last.connector === key) last.count += 1;
-            else outlets.push({ connector: key, count: 1 });
-          }
-          (s.project.templates ??= []).push({
-            id: uid('tpl'),
-            name: name.trim() || dist.name,
-            model: dist.model,
-            maxAmpsPerPhase: dist.maxAmpsPerPhase,
-            outlets,
-            plugboxes: dist.plugboxes.length,
-          });
+          (s.project.templates ??= []).push(templateFromDistributor(dist, name));
         }),
 
       removeTemplate: (id) =>
@@ -229,7 +217,7 @@ export const useStore = create<StoreState>()(
 
       updateDistributor: (id, patch) =>
         set((s) => {
-          const d = s.project.distributors.find((x) => x.id === id);
+          const d = findDistributor(s.project, id);
           if (d) Object.assign(d, patch);
         }),
 
@@ -337,7 +325,16 @@ export const useStore = create<StoreState>()(
       updateOutlet: (distId, boxId, outletId, patch) =>
         set((s) => {
           const { outlet } = locate(s.project, distId, boxId, outletId);
-          if (outlet) Object.assign(outlet, patch);
+          if (!outlet) return;
+          const before = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
+          Object.assign(outlet, patch);
+          const { child } = outlet;
+          const after = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
+          if (!child || (before.amps === after.amps && before.threePhase === after.threePhase)) return;
+          // Zuleitung des Unterverteilers folgt dem Abgang – außer sie wurde von Hand geändert.
+          if (child.maxWatt === budgetFromAmps(before.amps, s.project, before.threePhase))
+            child.maxWatt = budgetFromAmps(after.amps, s.project, after.threePhase);
+          if (child.maxAmpsPerPhase === before.amps) child.maxAmpsPerPhase = after.amps;
         }),
 
       setQty: (distId, boxId, outletId, fixtureId, qty) =>

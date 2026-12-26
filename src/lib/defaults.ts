@@ -1,4 +1,13 @@
-import type { CableType, DistTemplate, Distributor, FixtureType, Outlet, PlugBox, Project } from '../types';
+import type {
+  CableType,
+  DistTemplate,
+  Distributor,
+  FixtureType,
+  Outlet,
+  PlugBox,
+  Project,
+  TemplateOutlet,
+} from '../types';
 import { PHASES } from '../types';
 import { uid } from './uid';
 import { flattenDistributors } from './tree';
@@ -162,11 +171,10 @@ export function makeDistributorFromTemplate(
   supply?: { amps: number; threePhase: boolean },
 ): Distributor {
   const amps = supply?.amps ?? tpl.maxAmpsPerPhase;
-  const phases = supply ? (supply.threePhase ? 3 : 1) : 3;
   const dist = makeDistributor(name);
   dist.model = tpl.model;
   dist.maxAmpsPerPhase = amps;
-  dist.maxWatt = Math.round((phases * project.voltage * amps * project.cosPhi) / 100) * 100;
+  dist.maxWatt = budgetFromAmps(amps, project, supply?.threePhase ?? true);
 
   let n = 0;
   let singles = 0;
@@ -174,11 +182,64 @@ export function makeDistributorFromTemplate(
     for (let i = 0; i < spec.count; i++) {
       const o = makeDirectOutlet(spec.connector, ++n, singles);
       if (!o.threePhase) singles++;
+      applyTemplateOutlet(o, spec);
       dist.outlets.push(o);
     }
   }
-  for (let i = 0; i < tpl.plugboxes; i++) dist.plugboxes.push(makePlugBox(nextPlugBoxName(project, dist.plugboxes), project));
+  for (let i = 0; i < tpl.plugboxes; i++) {
+    const spec = tpl.boxes?.[i];
+    const box = makePlugBox(nextPlugBoxName(project, dist.plugboxes), {
+      ...project,
+      outletsPerBox: spec?.length ?? project.outletsPerBox,
+    });
+    spec?.forEach((o, k) => applyTemplateOutlet(box.outlets[k], o));
+    dist.plugboxes.push(box);
+  }
   return dist;
+}
+
+function applyTemplateOutlet(outlet: Outlet, spec: TemplateOutlet) {
+  outlet.breakerAmps = spec.breakerAmps ?? outlet.breakerAmps;
+  outlet.maxWatt = spec.maxWatt ?? outlet.maxWatt;
+  outlet.phase = spec.phase ?? outlet.phase;
+}
+
+/** Vorlage aus einem bestehenden Verteiler: Ausgänge, Plugboxen, Absicherungen – ohne Bestückung. */
+export function templateFromDistributor(dist: Distributor, name: string): DistTemplate {
+  const outlets: DistTemplate['outlets'] = [];
+  let singles = 0;
+  for (const o of dist.outlets) {
+    const connector = o.connector ?? 'schuko';
+    // Nur Abweichungen vom Stecker-Standard merken, damit gleiche Ausgänge zusammengefasst bleiben.
+    const autoPhase = defaultPhaseForIndex(singles + 1);
+    if (!o.threePhase) singles++;
+    const spec: TemplateOutlet = {
+      breakerAmps: o.breakerAmps !== connectorById(connector)?.amps ? o.breakerAmps : undefined,
+      maxWatt: o.maxWatt > 0 ? o.maxWatt : undefined,
+      phase: !o.threePhase && o.phase !== autoPhase ? o.phase : undefined,
+    };
+    const last = outlets[outlets.length - 1];
+    if (
+      last &&
+      last.connector === connector &&
+      last.breakerAmps === spec.breakerAmps &&
+      last.maxWatt === spec.maxWatt &&
+      last.phase === spec.phase
+    )
+      last.count += 1;
+    else outlets.push({ connector, count: 1, ...spec });
+  }
+  return {
+    id: uid('tpl'),
+    name: name.trim() || dist.name,
+    model: dist.model,
+    maxAmpsPerPhase: dist.maxAmpsPerPhase,
+    outlets,
+    plugboxes: dist.plugboxes.length,
+    boxes: dist.plugboxes.map((b) =>
+      b.outlets.map((o) => ({ breakerAmps: o.breakerAmps, maxWatt: o.maxWatt, phase: o.phase })),
+    ),
+  };
 }
 
 /** Name für einen Direktausgang, z. B. "Avo1.3". */
@@ -199,9 +260,13 @@ export const SUPPLY_PRESETS: { label: string; amps: number }[] = [
   { label: 'Powerlock 400 A', amps: 400 },
 ];
 
-/** Budget aus Absicherung: P = 3 · U · I · cos φ, auf 100 W gerundet. */
-export function budgetFromAmps(amps: number, p: Pick<Project, 'voltage' | 'cosPhi'>): number {
-  return Math.round((3 * p.voltage * amps * p.cosPhi) / 100) * 100;
+/** Budget aus Absicherung: P = 3 · U · I · cos φ (einphasig ohne Faktor 3), auf 100 W gerundet. */
+export function budgetFromAmps(
+  amps: number,
+  p: Pick<Project, 'voltage' | 'cosPhi'>,
+  threePhase = true,
+): number {
+  return Math.round(((threePhase ? 3 : 1) * p.voltage * amps * p.cosPhi) / 100) * 100;
 }
 
 export const DEFAULT_CABLE_TYPES: CableType[] = [
@@ -251,6 +316,15 @@ export function createEmptyProject(): Project {
   dist.plugboxes = [makePlugBox('FS1', project), makePlugBox('FS2', project)];
   project.distributors = [dist];
   return project;
+}
+
+/** Nächster freier Verteilername (Avo2, Vt3, …); gezählt wird über alle Verteiler, auch Unterverteiler. */
+export function nextDistributorName(project: Pick<Project, 'distributors'>, prefix: string): string {
+  const names = flattenDistributors(project).map((n) => n.dist.name.trim().toUpperCase());
+  const used = new Set(names);
+  let i = names.length + 1;
+  while (used.has(`${prefix}${i}`.toUpperCase())) i++;
+  return `${prefix}${i}`;
 }
 
 /** Nächster freier Plugbox-Name (FS1, FS2, …) über alle Verteiler hinweg. */
