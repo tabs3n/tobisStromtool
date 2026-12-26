@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useStore } from '../store';
 import { flattenDistributors, ownOutlets } from '../lib/tree';
 import { fmtWattPlain, type ProjectResult } from '../lib/calc';
@@ -98,6 +99,28 @@ export function FixtureLibrary({ result }: { result: ProjectResult }) {
   );
 }
 
+/** Liste von Längen, durch Komma, Semikolon oder Leerzeichen getrennt; „2,5“ geht als „2.5“. */
+function LengthsInput({ value, onChange }: { value?: number[]; onChange: (v: number[] | undefined) => void }) {
+  const format = (v?: number[]) => (v ?? []).join(', ');
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      type="text"
+      value={text ?? format(value)}
+      placeholder="z. B. 5, 10, 25"
+      style={{ width: 130 }}
+      onChange={(e) => setText(e.target.value)}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      onBlur={() => {
+        if (text === null) return;
+        const list = [...new Set(text.split(/[\s,;]+/).map(Number).filter((n) => n > 0 && n <= 1000))].sort((a, b) => a - b);
+        setText(null);
+        if (format(list) !== format(value)) onChange(list.length ? list : undefined);
+      }}
+    />
+  );
+}
+
 export function CableLibrary() {
   const cableTypes = useStore((s) => s.project.cableTypes);
   const distributors = useStore((s) => s.project.distributors);
@@ -128,6 +151,7 @@ export function CableLibrary() {
             <th className="num">Adern</th>
             <th className="num">Kreise</th>
             <th className="num">Belastbarkeit A</th>
+            <th title="Vorhandene Längen für die Packliste, z. B. 5, 10, 25">Lagerlängen m</th>
             <th className="num">verwendet</th>
             <th style={{ width: 40 }} />
           </tr>
@@ -158,6 +182,9 @@ export function CableLibrary() {
               </td>
               <td className="num">
                 <NumInput value={c.maxAmps} onChange={(v) => update(c.id, { maxAmps: v })} min={0} />
+              </td>
+              <td>
+                <LengthsInput value={c.stockLengths} onChange={(stockLengths) => update(c.id, { stockLengths })} />
               </td>
               <td className="num" style={{ color: usage.get(c.id) ? 'var(--text)' : 'var(--muted)' }}>
                 {usage.get(c.id) ? `${usage.get(c.id)}× ` : '–'}

@@ -56,8 +56,29 @@ sie lässt sich pro Abgang überschreiben (Klick auf das Phasen-Badge).
   Bestückungsdialog.
 - **Tabelle** – die Excel-Matrix: Zeilen = Abgänge, Spalten = Verbrauchertypen mit farbigem Kopf.
   Stückzahlen direkt eintippen, `Max W` und Phase inline änderbar.
+- **Packliste & Labels** – Verteiler, Plugboxen, Kabel und Verbraucher aus dem Plan als PDF oder CSV, dazu
+  Etiketten für Verteiler, Plugboxen, Abgänge und beide Kabelenden (A4-Bögen oder Etikettendrucker). Sind bei
+  einem Kabeltyp Lagerlängen eingetragen, wird jede Strecke in möglichst wenige vorhandene Stücke aufgeteilt.
 - **Verbraucher** / **Kabel** – Bibliotheken.
 - **Einstellungen** – Spannung, cos φ, κ, Grenzwert Spannungsfall, Vorgaben für neue Plugboxen.
+
+## Rückgängig
+
+Strg+Z / Strg+Y oder die Pfeile oben, bis zu 100 Schritte, solange die Seite offen ist. In Online-Projekten wird
+nur der eigene Schritt zurückgenommen, Änderungen anderer bleiben stehen.
+
+## Phasen verteilen
+
+**Phasen ▾** am Verteiler gleicht L1/L2/L3 aus, dreiphasige Unterverteiler inklusive:
+
+- **Bestückung tauschen** – die Verdrahtung bleibt, Lasten wandern nur innerhalb einer Plugbox bzw. zwischen
+  gleichen direkten Ausgängen. Leitung und Notiz des Abgangs wandern mit.
+- **Phasen neu zuordnen** – die Bestückung bleibt, Abgänge bekommen andere Netzphasen. Nur sinnvoll, wenn die
+  Phasen am Verteiler wirklich frei steckbar sind.
+
+Abgänge mit dem Haken **fixiert** (im Abgangs-Dialog) bleiben unangetastet. Gemeinsame Zuleitungen werden dabei
+nicht überlastet. Gerechnet wird schrittweise mit der jeweils besten Einzeländerung, das Ergebnis ist also gut,
+aber nicht garantiert das bestmögliche.
 
 ## Rechenwege
 
@@ -145,13 +166,6 @@ Das selbst gesetzte Ziel-Maximum je Abgang ist eine reine Planungshilfe und ersc
 Phasenabsicherung, Schieflast, Spannungsfall, Kabelbelastbarkeit). In der App wird es weiter
 angezeigt.
 
-### Erweiterung: Labels
-
-`await exportPlanPdf(project, save)` in [src/lib/pdf.ts](src/lib/pdf.ts) gibt das jsPDF-Dokument zurück.
-Ein Label-Export (Beschriftung für Plugboxen und Abgänge) lässt sich daneben als zweite Funktion
-im selben Modul aufsetzen – Namen, Phase, Bestückung und Leistung je Abgang liefert
-`calcProject()` aus [src/lib/calc.ts](src/lib/calc.ts) bereits fertig.
-
 ## Projektstruktur
 
 ```
@@ -160,6 +174,10 @@ src/
   store.ts              Zustand-Store (zustand + immer, localStorage-Persistenz)
   lib/calc.ts           Leistung, Strom, Phasenbilanz, Spannungsfall, Hinweise
   lib/defaults.ts       Startprojekt, Verbraucher- und Kabelbibliothek, Verteiler-Vorlagen
+  lib/balance.ts        Phasen automatisch verteilen
+  lib/history.ts        Rückgängig / Wiederholen
+  lib/packlist.ts       Packliste und Label-Inhalte
+  lib/packPdf.ts        PDF für Packliste und Labels
   lib/cloudSync.ts      Online-Abgleich (Versionen, Konflikte, offline)
   lib/merge.ts          Zusammenführen zweier Projektstände
   lib/pdf.ts            PDF-Export

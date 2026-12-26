@@ -1268,3 +1268,55 @@ td.child-cell {
   font-style: italic;
   padding-left: 12px;
 }
+
+/* ── Packliste, Labels, Rückmeldungen ────────────────────────────────── */
+
+table.list.pack {
+  table-layout: fixed;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+table.list.pack th:nth-child(1) {
+  width: 90px;
+}
+
+table.list.pack th:nth-child(2) {
+  width: 210px;
+}
+
+table.list.pack th:nth-child(3) {
+  width: 190px;
+}
+
+table.list.pack td.usage {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 9px 10px 9px 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.menu-list {
+  max-width: 300px;
+}
