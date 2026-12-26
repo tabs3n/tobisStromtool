@@ -37,7 +37,26 @@ export function SettingsView() {
               step={0.5}
             />
           </label>
+          <label className="field">
+            <span>Vorwarnung ab (%)</span>
+            <NumInput value={p.warnPct} onChange={(warnPct) => patch({ warnPct })} min={1} max={100} step={5} />
+          </label>
+          <label className="field">
+            <span>3. Oberschwingung (%)</span>
+            <NumInput
+              value={p.thirdHarmonicPct}
+              onChange={(thirdHarmonicPct) => patch({ thirdHarmonicPct })}
+              min={0}
+              max={100}
+              step={5}
+            />
+          </label>
         </div>
+        <p className="hint" style={{ marginTop: 12 }}>
+          Die 3. Oberschwingung von Schaltnetzteilen hebt sich im Neutralleiter nicht auf, sondern addiert sich.
+          15 % ist eine Annahme für Netzteile mit Leistungsfaktorkorrektur; ältere oder einfache Netzteile liegen
+          deutlich höher.
+        </p>
       </div>
 
       <div className="card">

@@ -5,6 +5,7 @@ import {
   fmtA,
   fmtW,
   fmtWattPlain,
+  isMulticore,
   outletName,
   statusColor,
   type BoxResult,
@@ -19,6 +20,7 @@ import {
   directOutletName,
   SUPPLY_PRESETS,
 } from '../lib/defaults';
+import { CableFields, DropBadge, fmtPct } from './CableFields';
 import { MenuButton, NumInput, TextInput } from './ui';
 
 /** "2× CEE 32 A (3~) · 3× Schuko 16 A" – gleiche Stecker zusammengefasst. */
@@ -85,6 +87,7 @@ function DistributorCard({
   const fixtures = useStore((s) => s.project.fixtures);
   const voltage = useStore((s) => s.project.voltage);
   const cosPhi = useStore((s) => s.project.cosPhi);
+  const warnPct = useStore((s) => s.project.warnPct);
 
   const project = { voltage, cosPhi };
   const budgetPct = Math.min(100, res.pctOfBudget);
@@ -174,7 +177,7 @@ function DistributorCard({
           )}
           <div className="stat">
             <span className="k">Auslastung</span>
-            <span className={`v ${res.overBudget ? 'bad' : budgetPct > 90 ? 'warn' : ''}`}>
+            <span className={`v ${res.overBudget ? 'bad' : budgetPct > warnPct ? 'warn' : ''}`}>
               {dist.maxWatt > 0 ? `${Math.round(res.pctOfBudget)} %` : '–'}
             </span>
           </div>
@@ -186,12 +189,16 @@ function DistributorCard({
           </div>
 
           <div className="phasebars">
-            {PHASES.map((p) => {
-              const a = res.amps[p];
+            {[...PHASES, 'N' as const].map((p) => {
+              const a = p === 'N' ? res.neutralAmps : res.amps[p];
               const pct = dist.maxAmpsPerPhase > 0 ? (a / dist.maxAmpsPerPhase) * 100 : 0;
-              const color = pct > 100 ? 'var(--danger)' : pct > 85 ? 'var(--warn)' : 'var(--ok)';
+              const color = pct > 100 ? 'var(--danger)' : pct > warnPct ? 'var(--warn)' : 'var(--ok)';
               return (
-                <div className="phasebar" key={p}>
+                <div
+                  className="phasebar"
+                  key={p}
+                  title={p === 'N' ? 'Neutralleiter inkl. angenommener 3. Oberschwingung (Einstellungen)' : undefined}
+                >
                   <span style={{ color: 'var(--muted)' }}>{p}</span>
                   <div className="track">
                     <div className="fill" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
@@ -236,6 +243,14 @@ function DistributorCard({
             ✕
           </button>
         </div>
+      </div>
+
+      <div className="box-cable dist-cable">
+        <span>{isChild ? 'Kabel ab Abgang' : 'Kabel ab Einspeisung'}</span>
+        <CableFields value={dist.cable} onChange={(cable) => update(dist.id, { cable })} />
+        {res.watt > 0 && res.busDropPct && (
+          <DropBadge cable={res.cable} totalPct={Math.max(...PHASES.map((p) => res.busDropPct![p]))} />
+        )}
       </div>
 
       <div className="boxes">
@@ -315,10 +330,9 @@ function PlugBoxCard({
   const removeBox = useStore((s) => s.removePlugBox);
   const duplicateBox = useStore((s) => s.duplicatePlugBox);
   const moveBox = useStore((s) => s.movePlugBox);
-  const setCable = useStore((s) => s.setBoxCable);
   const setOutletCount = useStore((s) => s.setOutletCount);
-  const cableTypes = useStore((s) => s.project.cableTypes);
-  const maxDropPct = useStore((s) => s.project.maxVoltageDropPct);
+  const cableType = useStore((s) => s.project.cableTypes.find((c) => c.id === box.cable?.cableTypeId));
+  const multicore = isMulticore(cableType);
 
   return (
     <div className="box">
@@ -372,36 +386,26 @@ function PlugBoxCard({
         />
         <span style={{ color: 'var(--line)' }}>|</span>
         <span>Zuleitung</span>
-        <select
-          value={box.cable?.cableTypeId ?? ''}
-          onChange={(e) => setCable(dist.id, box.id, e.target.value || null, box.cable?.lengthM ?? 25)}
-        >
-          <option value="">– keine –</option>
-          {cableTypes.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        {box.cable && (
+        <CableFields value={box.cable} onChange={(cable) => updateBox(dist.id, box.id, { cable })} allowMulticore />
+        {box.cable && !multicore && (
           <>
+            <span>Vorsicherung</span>
             <NumInput
-              value={box.cable.lengthM}
-              onChange={(lengthM) => setCable(dist.id, box.id, box.cable!.cableTypeId, lengthM)}
+              value={box.feedAmps ?? 0}
+              onChange={(v) => updateBox(dist.id, box.id, { feedAmps: v > 0 ? v : undefined })}
               min={0}
-              step={5}
+              blankZero
+              placeholder="A"
+              style={{ width: 48 }}
+              title="Absicherung dieser Zuleitung im Verteiler in Ampere"
             />
-            <span>m</span>
+            <span>A</span>
           </>
         )}
-        {res.drop && (
-          <span
-            className={`drop ${res.drop.ok && !res.drop.ampacityExceeded ? '' : 'bad'}`}
-            title={`Spannungsfall ${res.drop.dropV.toFixed(1)} V bei ${res.drop.amps.toFixed(1)} A · Grenzwert ${maxDropPct} %${
-              res.drop.ampacityExceeded ? ` · Kabel nur bis ${res.drop.cable.maxAmps} A` : ''
-            }`}
-          >
-            ΔU {res.drop.dropPct.toFixed(2)} %
+        {res.watt > 0 && <DropBadge cable={res.cable} totalPct={res.worstDrop?.pct ?? null} />}
+        {multicore && res.cable && res.watt > 0 && (
+          <span title={`Belastbarkeit je Kreis, gemindert bei ${res.cable.loadedCircuits} belasteten Kreisen`}>
+            max. {fmtA(res.cable.ratedAmps)}/Kreis
           </span>
         )}
       </div>
@@ -439,6 +443,7 @@ function OutletRow({
   const selectOutlet = useStore((s) => s.selectOutlet);
   const updateOutlet = useStore((s) => s.updateOutlet);
   const attachChild = useStore((s) => s.attachChild);
+  const maxDropPct = useStore((s) => s.project.maxVoltageDropPct);
   const templateItems = useTemplateItems((id) => attachChild(dist.id, outlet.id, id));
 
   const fillPct = Math.min(100, or.pctOfBreaker);
@@ -483,6 +488,15 @@ function OutletRow({
             <b style={{ color: or.status === 'over' ? 'var(--danger)' : undefined }}>{fmtWattPlain(or.watt)} W</b>
             {' · '}
             {or.amps.toFixed(1)} A{outlet.threePhase ? '/Ph' : ''}
+            {or.watt > 0 && or.totalDropPct !== null && (
+              <span
+                title={`Spannungsfall ab Einspeisung${or.cable ? ` · ${or.cable.cable.name}, ${or.cable.lengthM} m` : ''}`}
+                style={{ color: or.totalDropPct > maxDropPct ? 'var(--danger)' : undefined }}
+              >
+                {' · ΔU '}
+                {fmtPct(or.totalDropPct)}
+              </span>
+            )}
           </span>
         </div>
         <div className="chips">

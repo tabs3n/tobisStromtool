@@ -11,6 +11,7 @@ import {
   setPassword,
   type ProjectSummary,
 } from '../lib/cloud';
+import { hasContent } from '../lib/backup';
 import { setCloudHash } from '../lib/useCloudSync';
 import { Modal } from './ui';
 
@@ -70,6 +71,8 @@ export function ProjectBrowser() {
   const setOpen = useStore((s) => s.setBrowserOpen);
   const project = useStore((s) => s.project);
   const cloudId = useStore((s) => s.cloudId);
+  const cloudStatus = useStore((s) => s.cloudStatus);
+  const commitCloud = useStore((s) => s.commitCloud);
   const retryCloud = useStore((s) => s.retryCloud);
 
   const [unlocked, setUnlocked] = useState(() => Boolean(getPassword()));
@@ -99,10 +102,21 @@ export function ProjectBrowser() {
 
   const close = () => setOpen(false);
 
+  function openProject(p: ProjectSummary) {
+    const saved = cloudId !== null && cloudStatus === 'synced';
+    const ask =
+      `„${project.name || 'Ohne Namen'}“ ist nicht online gespeichert und wird durch „${p.name || 'Ohne Namen'}“ ersetzt.\n` +
+      'Es bleibt in diesem Browser unter Datei → „Zurückholen“ erhalten. Fortfahren?';
+    if (!saved && hasContent(project) && !confirm(ask)) return;
+    setCloudHash(p.id);
+    close();
+  }
+
   async function saveCurrent() {
     setBusy(true);
     try {
       const id = await createCloudProject(project);
+      commitCloud({ id, version: 1, project });
       setCloudHash(id);
       close();
     } catch (e) {
@@ -187,10 +201,7 @@ export function ProjectBrowser() {
                       <button
                         className="btn sm primary"
                         disabled={p.id === cloudId}
-                        onClick={() => {
-                          setCloudHash(p.id);
-                          close();
-                        }}
+                        onClick={() => openProject(p)}
                       >
                         {p.id === cloudId ? 'Geöffnet' : 'Öffnen'}
                       </button>

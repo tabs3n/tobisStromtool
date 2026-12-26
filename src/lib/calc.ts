@@ -1,4 +1,5 @@
 import type {
+  CableSpec,
   CableType,
   Distributor,
   FixtureType,
@@ -57,8 +58,16 @@ export interface OutletResult {
   pctOfBreaker: number;
   /** Lage des Ziel-Maximums auf derselben Skala wie pctOfBreaker; null = kein Ziel-Maximum. */
   targetPct: number | null;
+  /** warn = Ziel-Maximum überschritten oder Absicherung über der Vorwarngrenze. */
   status: LoadStatus;
+  overTarget: boolean;
+  /** Absicherung über der Vorwarngrenze, aber noch nicht überschritten. */
+  nearBreaker: boolean;
   fixtureCount: number;
+  /** Leitung vom Abgang zum Verbraucher bzw. der eigene Kreis im Lastkabel. */
+  cable: CableResult | null;
+  /** Spannungsfall ab Einspeisung in %, Summe aller angegebenen Leitungen; null = keine angegeben. */
+  totalDropPct: number | null;
 }
 
 export function calcOutlet(
@@ -119,12 +128,28 @@ export function calcOutlet(
     else if (breakerWatt > 0) targetPct = (outlet.maxWatt / breakerWatt) * 100;
   }
 
-  let status: LoadStatus = 'ok';
-  if (watt === 0) status = 'empty';
-  else if (amps > outlet.breakerAmps + 1e-9) status = 'over';
-  else if (outlet.maxWatt > 0 && watt > outlet.maxWatt + 1e-9) status = 'warn';
+  const over = amps > outlet.breakerAmps + 1e-9;
+  const overTarget = outlet.maxWatt > 0 && watt > outlet.maxWatt + 1e-9;
+  const nearBreaker = !over && pctOfBreaker > project.warnPct + 1e-9;
+  const status: LoadStatus =
+    watt === 0 ? 'empty' : over ? 'over' : overTarget || nearBreaker ? 'warn' : 'ok';
 
-  return { watt, amps, phaseAmps, phaseWatt, pctOfMax, pctOfBreaker, targetPct, status, fixtureCount };
+  return {
+    watt,
+    amps,
+    phaseAmps,
+    phaseWatt,
+    pctOfMax,
+    pctOfBreaker,
+    targetPct,
+    status,
+    overTarget,
+    nearBreaker,
+    fixtureCount,
+    // Bei Unterverteilern gehört die Leitung zum Unterverteiler.
+    cable: outlet.child ? null : calcCable(outlet.cable, project, phaseAmps, phaseWatt, !outlet.threePhase),
+    totalDropPct: null,
+  };
 }
 
 export interface BoxResult {
@@ -136,7 +161,10 @@ export interface BoxResult {
   outlets: Map<string, OutletResult>;
   /** Schieflast: (max − min) / max in %. */
   imbalancePct: number;
-  drop: VoltageDropResult | null;
+  /** Zuleitung; bei Lastkabeln der ungünstigste Kreis. */
+  cable: CableResult | null;
+  /** Höchster Spannungsfall ab Einspeisung unter den belasteten Abgängen. */
+  worstDrop: { outletId: string; pct: number } | null;
 }
 
 export function calcBox(box: PlugBox, fx: Map<string, FixtureType>, project: Project): BoxResult {
@@ -162,6 +190,7 @@ export function calcBox(box: PlugBox, fx: Map<string, FixtureType>, project: Pro
   const minPhaseAmps = Math.min(...values);
   const imbalancePct = maxPhaseAmps > 0 ? ((maxPhaseAmps - minPhaseAmps) / maxPhaseAmps) * 100 : 0;
 
+  const type = project.cableTypes.find((c) => c.id === box.cable?.cableTypeId);
   return {
     watt,
     amps,
@@ -170,7 +199,10 @@ export function calcBox(box: PlugBox, fx: Map<string, FixtureType>, project: Pro
     fixtureCount,
     outlets,
     imbalancePct,
-    drop: calcVoltageDrop(box, project, amps, wattPerPhase),
+    cable: isMulticore(type)
+      ? calcMulticore(box, project, outlets)
+      : calcCable(box.cable, project, amps, wattPerPhase),
+    worstDrop: null,
   };
 }
 
@@ -191,6 +223,12 @@ export interface DistributorResult {
   remainingWatt: number;
   overBudget: boolean;
   overPhase: boolean;
+  /** Strom im Neutralleiter der Zuleitung inkl. angenommener 3. Oberschwingung. */
+  neutralAmps: number;
+  /** Zuleitung ab Einspeisung bzw. ab dem Abgang des Elternverteilers. */
+  cable: CableResult | null;
+  /** Spannungsfall ab Einspeisung bis zu den Klemmen dieses Verteilers je Phase; null = keine Leitung angegeben. */
+  busDropPct: PhaseTotals | null;
 }
 
 /**
@@ -202,6 +240,8 @@ export function calcDistributor(
   fx: Map<string, FixtureType>,
   project: Project,
   all: Map<string, DistributorResult> = new Map(),
+  /** Hängt an einem einphasigen Abgang: Alle Ströme fließen über einen Leiter. */
+  singlePhase = false,
 ): DistributorResult {
   const amps = zeroPhases();
   const wattPerPhase = zeroPhases();
@@ -211,7 +251,7 @@ export function calcDistributor(
   let fixtureCount = 0;
 
   for (const outlet of dist.outlets) {
-    const childRes = outlet.child ? calcDistributor(outlet.child, fx, project, all) : undefined;
+    const childRes = outlet.child ? calcDistributor(outlet.child, fx, project, all, !outlet.threePhase) : undefined;
     const r = calcOutlet(outlet, fx, project, childRes);
     direct.set(outlet.id, r);
     watt += r.watt;
@@ -251,95 +291,200 @@ export function calcDistributor(
     remainingWatt: dist.maxWatt > 0 ? dist.maxWatt - watt : 0,
     overBudget: dist.maxWatt > 0 && watt > dist.maxWatt,
     overPhase: dist.maxAmpsPerPhase > 0 && maxPhaseAmps > dist.maxAmpsPerPhase,
+    neutralAmps: singlePhase ? sumPhases(amps) : neutralCurrent(amps, project.thirdHarmonicPct),
+    cable: calcCable(dist.cable, project, amps, wattPerPhase, singlePhase),
+    busDropPct: null,
   };
   all.set(dist.id, res);
   return res;
 }
 
-export interface VoltageDropResult {
+const sumPhases = (v: PhaseTotals) => v.L1 + v.L2 + v.L3;
+const uniform = (v: number): PhaseTotals => ({ L1: v, L2: v, L3: v });
+const maxPhase = (v: PhaseTotals) => Math.max(v.L1, v.L2, v.L3);
+
+export interface CableResult {
   cable: CableType;
   lengthM: number;
   /** Strom im höchstbelasteten Außenleiter. */
   amps: number;
-  /** Spannungsfall L–N der ungünstigsten Phase in Volt. */
-  dropV: number;
-  dropPct: number;
-  /** Spannung am Ende der Leitung (L–N). */
-  voltageAtEnd: number;
-  threePhase: boolean;
-  ok: boolean;
-  /** Strombelastbarkeit des Kabels überschritten? */
+  neutralAmps: number;
+  /** Eigener Spannungsfall L–N je Phase in % (ohne vorgelagerte Leitungen). */
+  dropPct: PhaseTotals;
+  maxDropPct: number;
+  maxDropV: number;
+  /** Belastbarkeit je Ader; bei Lastkabeln für die Zahl belasteter Kreise gemindert. */
+  ratedAmps: number;
+  /** Nur Lastkabel: Zahl gleichzeitig belasteter Kreise. */
+  loadedCircuits?: number;
   ampacityExceeded: boolean;
+  neutralExceeded: boolean;
 }
 
-/** Drehstromzuleitung: ab 4 Adern oder als Satz Einzeladern (Powerlock, "1 Ader"). */
+/** Drehstromleitung: ab 4 Adern oder als Satz Einzeladern (Powerlock, "1 Ader"). */
 export function isThreePhaseCable(cable: Pick<CableType, 'cores'>): boolean {
   return cable.cores >= 4 || cable.cores === 1;
 }
 
+/** Lastkabel mit eigenem Stromkreis je Abgang (z. B. 18G2,5). */
+export function isMulticore(cable: Pick<CableType, 'circuits'> | undefined): boolean {
+  return (cable?.circuits ?? 0) > 1;
+}
+
 /**
- * Spannungsfall der Zuleitung, bezogen auf U_LN.
+ * Neutralleiterstrom: geometrische Summe der Phasenströme (gleicher cos φ angenommen) plus
+ * 3. Oberschwingung, die sich im Neutralleiter nicht aufhebt, sondern addiert.
+ */
+export function neutralCurrent(a: PhaseTotals, thirdHarmonicPct: number): number {
+  const { L1, L2, L3 } = a;
+  const fundamental = Math.sqrt(Math.max(0, L1 * L1 + L2 * L2 + L3 * L3 - L1 * L2 - L2 * L3 - L3 * L1));
+  const harmonic = (sumPhases(a) * thirdHarmonicPct) / 100;
+  return Math.hypot(fundamental, harmonic);
+}
+
+/** Umrechnungsfaktoren für vieladrige Leitungen in Luft nach DIN VDE 0298-4: [belastete Adern, Faktor]. */
+const GROUPING: [number, number][] = [
+  [3, 1],
+  [5, 0.75],
+  [7, 0.65],
+  [10, 0.55],
+  [14, 0.5],
+  [19, 0.45],
+  [24, 0.4],
+  [40, 0.35],
+  [61, 0.3],
+];
+
+/** Minderung für ein Lastkabel; je Kreis sind zwei Adern belastet, Zwischenwerte zählen zur nächsten Stufe. */
+export function groupingFactor(loadedCircuits: number): number {
+  const cores = loadedCircuits * 2;
+  return (GROUPING.find(([n]) => cores <= n) ?? GROUPING[GROUPING.length - 1])[1];
+}
+
+/**
+ * Spannungsfall und Belastung einer Leitung, Spannungsfall bezogen auf U_LN.
  *
  * Mit Ia = P / U (Wirkstrom) und Ib = √(I² − Ia²) (Blindstrom) je Phase und R = L / (κ · A):
- * - Wechselstrom (2/3 Adern): ΔU = 2 · R · ΣIa. Alle Abgänge hängen an derselben Phase.
+ * - Einphasig (2/3 Adern oder einphasiger Abgang): ΔU = 2 · R · ΣIa, alles hängt an derselben Phase.
  * - Drehstrom: Außenleiter plus Rückweg über den Neutralleiter, für jede Phase p mit den anderen q, r:
- *   ΔU_p = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|); die ungünstigste Phase zählt.
+ *   ΔU_p = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|).
  *   Symmetrisch belastet ergibt das R · Ia, bei nur einer belasteten Phase 2 · R · Ia.
  *
  * Der Betrag im Blindanteil ist die ungünstige Annahme, weil induktiv/kapazitiv nicht bekannt ist.
- * Leitungsinduktivität und Oberschwingungen im Neutralleiter sind nicht berücksichtigt.
+ * Leitungsinduktivität und der Spannungsfall durch Oberschwingungen sind nicht berücksichtigt.
  */
-export function calcVoltageDrop(
-  box: Pick<PlugBox, 'cable'>,
+export function calcCable(
+  spec: CableSpec | undefined,
   project: Project,
   amps: PhaseTotals,
   wattPerPhase: PhaseTotals,
-): VoltageDropResult | null {
-  if (!box.cable || box.cable.lengthM <= 0) return null;
-  const cable = project.cableTypes.find((c) => c.id === box.cable!.cableTypeId);
+  singlePhase = false,
+): CableResult | null {
+  if (!spec) return null;
+  const cable = project.cableTypes.find((c) => c.id === spec.cableTypeId);
   if (!cable || cable.crossSectionMm2 <= 0) return null;
 
   const U = project.voltage;
-  const L = box.cable.lengthM;
-  const R = L / (project.conductivity * cable.crossSectionMm2);
-  const threePhase = isThreePhaseCable(cable);
-
+  const lengthM = Math.max(0, spec.lengthM);
+  const R = lengthM / (project.conductivity * cable.crossSectionMm2);
   const active = PHASES.map((p) => (U > 0 ? wattPerPhase[p] / U : 0));
   const reactive = PHASES.map((p, i) => Math.sqrt(Math.max(0, amps[p] ** 2 - active[i] ** 2)));
 
-  let dropV: number;
+  let dropPct: PhaseTotals;
   let conductorAmps: number;
-  if (threePhase) {
-    dropV = Math.max(
-      ...[0, 1, 2].map((p) => {
-        const q = (p + 1) % 3;
-        const r = (p + 2) % 3;
-        return (
-          R *
-          (2 * active[p] -
-            (active[q] + active[r]) / 2 +
-            (Math.sqrt(3) / 2) * Math.abs(reactive[q] - reactive[r]))
-        );
-      }),
-    );
-    conductorAmps = Math.max(...PHASES.map((p) => amps[p]));
+  let neutralAmps: number;
+  if (singlePhase || !isThreePhaseCable(cable)) {
+    dropPct = uniform((2 * R * active.reduce((a, b) => a + b, 0) * 100) / U);
+    conductorAmps = sumPhases(amps);
+    neutralAmps = conductorAmps;
   } else {
-    dropV = 2 * R * active.reduce((a, b) => a + b, 0);
-    conductorAmps = PHASES.reduce((a, p) => a + amps[p], 0);
+    const drop = (p: number) => {
+      const q = (p + 1) % 3;
+      const r = (p + 2) % 3;
+      const amp =
+        2 * active[p] - (active[q] + active[r]) / 2 + (Math.sqrt(3) / 2) * Math.abs(reactive[q] - reactive[r]);
+      // Schwach belastete Phasen können rechnerisch steigen; das wird nicht gutgeschrieben.
+      return Math.max(0, (R * amp * 100) / U);
+    };
+    dropPct = { L1: drop(0), L2: drop(1), L3: drop(2) };
+    conductorAmps = maxPhase(amps);
+    neutralAmps = neutralCurrent(amps, project.thirdHarmonicPct);
   }
-  const dropPct = U > 0 ? (dropV / U) * 100 : 0;
+  const maxDropPct = maxPhase(dropPct);
 
   return {
     cable,
-    lengthM: L,
+    lengthM,
     amps: conductorAmps,
-    dropV,
+    neutralAmps,
     dropPct,
-    voltageAtEnd: U - dropV,
-    threePhase,
-    ok: dropPct <= project.maxVoltageDropPct,
+    maxDropPct,
+    maxDropV: (maxDropPct * U) / 100,
+    ratedAmps: cable.maxAmps,
     ampacityExceeded: cable.maxAmps > 0 && conductorAmps > cable.maxAmps,
+    neutralExceeded: cable.maxAmps > 0 && neutralAmps > cable.maxAmps && neutralAmps > conductorAmps,
   };
+}
+
+/** Lastkabel: jeder Abgang hat Hin- und Rückleiter für sich. Trägt die Kreise in `outlets` ein. */
+function calcMulticore(
+  box: PlugBox,
+  project: Project,
+  outlets: Map<string, OutletResult>,
+): CableResult | null {
+  const loaded = [...outlets.values()].filter((o) => o.amps > 0);
+  const factor = groupingFactor(loaded.length);
+  let worst: CableResult | null = null;
+  for (const or of outlets.values()) {
+    const c = calcCable(box.cable, project, or.phaseAmps, or.phaseWatt, true);
+    if (!c) return null;
+    c.ratedAmps *= factor;
+    c.loadedCircuits = loaded.length;
+    c.ampacityExceeded = c.ratedAmps > 0 && c.amps > c.ratedAmps + 1e-9;
+    or.totalDropPct = c.maxDropPct;
+    if (!worst || c.amps > worst.amps) worst = c;
+  }
+  return worst;
+}
+
+/**
+ * Summiert die Spannungsfälle von der Einspeisung nach unten. `upstream` ist der Spannungsfall je Phase
+ * an der Stelle, an der die Zuleitung dieses Verteilers beginnt.
+ */
+function applyDrops(
+  dist: Distributor,
+  project: Project,
+  all: Map<string, DistributorResult>,
+  upstream: PhaseTotals | null,
+) {
+  const res = all.get(dist.id)!;
+  const add = (a: PhaseTotals | null, b: PhaseTotals | null | undefined): PhaseTotals | null =>
+    !a ? (b ?? null) : !b ? a : { L1: a.L1 + b.L1, L2: a.L2 + b.L2, L3: a.L3 + b.L3 };
+  const at = (v: PhaseTotals | null, o: Outlet) => (v ? (o.threePhase ? maxPhase(v) : v[o.phase]) : null);
+  const plus = (a: number | null, b: number | null | undefined) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0));
+
+  const bus = add(upstream, res.cable?.dropPct);
+  res.busDropPct = bus;
+
+  for (const o of dist.outlets) {
+    const or = res.direct.get(o.id)!;
+    or.totalDropPct = plus(at(bus, o), or.cable?.maxDropPct);
+    if (o.child) applyDrops(o.child, project, all, bus && !o.threePhase ? uniform(bus[o.phase]) : bus);
+  }
+
+  for (const box of dist.plugboxes) {
+    const br = res.boxes.get(box.id)!;
+    const multicore = isMulticore(br.cable?.cable);
+    const boxBus = multicore ? bus : add(bus, br.cable?.dropPct);
+    for (const o of box.outlets) {
+      const or = br.outlets.get(o.id)!;
+      // Beim Lastkabel steht der Spannungsfall des eigenen Kreises schon in totalDropPct.
+      const circuit = multicore ? or.totalDropPct : null;
+      or.totalDropPct = plus(plus(at(boxBus, o), circuit), or.cable?.maxDropPct);
+      if (or.watt > 0 && or.totalDropPct !== null && or.totalDropPct > (br.worstDrop?.pct ?? -1))
+        br.worstDrop = { outletId: o.id, pct: or.totalDropPct };
+    }
+  }
 }
 
 export interface ProjectResult {
@@ -356,10 +501,21 @@ export type IssueLevel = 'error' | 'warn';
 export type IssueCode =
   | 'dist-budget'
   | 'dist-phase'
+  | 'dist-high'
+  | 'dist-neutral'
   | 'dist-imbalance'
   | 'cable-ampacity'
+  | 'cable-neutral'
+  | 'cable-protection'
+  | 'cable-unprotected'
+  | 'cable-circuits'
+  | 'cable-phases'
+  | 'cable-missing-type'
   | 'cable-drop'
+  | 'feed-breaker'
+  | 'feed-high'
   | 'outlet-breaker'
+  | 'outlet-high'
   /** Selbst gesetztes Ziel-Maximum überschritten – reine Planungshilfe, nicht im Report. */
   | 'outlet-target';
 
@@ -375,6 +531,8 @@ export function calcProject(project: Project): ProjectResult {
   const distributors = new Map<string, DistributorResult>();
   const fixtureTotals = new Map<string, { qty: number; watt: number }>();
   const issues: Issue[] = [];
+  /** Spannungsfall am Elternverteiler, je Unterverteiler. */
+  const dropAt = new Map<string, number>();
   let watt = 0;
   let fixtureCount = 0;
 
@@ -398,92 +556,115 @@ export function calcProject(project: Project): ProjectResult {
     fixtureCount += dr.fixtureCount;
   }
 
-  for (const { dist } of flattenDistributors(project)) {
+  for (const dist of project.distributors) applyDrops(dist, project, distributors, null);
+
+  const add = (level: IssueLevel, code: IssueCode, scope: string, message: string) =>
+    issues.push({ level, code, scope, message });
+  const A = (n: number) => `${n.toLocaleString('de-DE', { maximumFractionDigits: 1 })} A`;
+  const pct = (n: number) => `${n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
+  const limit = project.maxVoltageDropPct;
+
+  /** Prüfungen, die für jede Leitung gelten. `fuse` = vorgeschaltete Absicherung, falls bekannt. */
+  const checkCable = (scope: string, what: string, spec: CableSpec | undefined, c: CableResult | null, fuse: number) => {
+    if (spec && !c) {
+      add('warn', 'cable-missing-type', scope, `${what}: Kabeltyp fehlt oder hat keinen Querschnitt – nicht gerechnet.`);
+    }
+    if (!c) return;
+    const name = `${what} ${c.cable.name}`;
+    const reduced =
+      c.loadedCircuits !== undefined ? ` (gemindert bei ${c.loadedCircuits} belasteten Kreisen)` : '';
+    if (c.ampacityExceeded)
+      add('error', 'cable-ampacity', scope, `${name}: ${A(c.amps)} über Belastbarkeit ${A(c.ratedAmps)}${reduced}.`);
+    if (c.neutralExceeded)
+      add('error', 'cable-neutral', scope, `${name}: Neutralleiter ${A(c.neutralAmps)} über Belastbarkeit ${A(c.ratedAmps)}.`);
+    if (c.cable.maxAmps > 0 && fuse > c.cable.maxAmps)
+      add('error', 'cable-protection', scope, `${name}: Absicherung ${A(fuse)} schützt das Kabel nicht (nur ${A(c.cable.maxAmps)}).`);
+  };
+
+  const checkOutlet = (scope: string, outlet: Outlet, or: OutletResult) => {
+    const per = outlet.threePhase ? ' je Phase' : '';
+    if (or.status === 'over')
+      add('error', 'outlet-breaker', scope, `${A(or.amps)}${per} über Absicherung ${A(outlet.breakerAmps)} (${fmtW(or.watt)}).`);
+    else if (or.nearBreaker && or.watt > 0)
+      add('warn', 'outlet-high', scope, `${A(or.amps)}${per}: Absicherung ${A(outlet.breakerAmps)} zu ${Math.round(or.pctOfBreaker)} % ausgelastet.`);
+    if (or.status !== 'over' && or.overTarget)
+      add('warn', 'outlet-target', scope, `${fmtW(or.watt)} über eigenem Maximum ${fmtW(outlet.maxWatt)}.`);
+    if (outlet.child) return;
+    checkCable(scope, 'Leitung', outlet.cable, or.cable, outlet.breakerAmps);
+    if (outlet.threePhase && or.cable && !isThreePhaseCable(or.cable.cable))
+      add('error', 'cable-phases', scope, `Drehstromabgang mit ${or.cable.cable.cores}-adriger Leitung ${or.cable.cable.name}.`);
+  };
+
+  for (const { dist, parentOutlet } of flattenDistributors(project)) {
     const dr = distributors.get(dist.id)!;
 
-    if (dr.overBudget) {
-      issues.push({
-        level: 'error',
-        code: 'dist-budget',
-        scope: dist.name,
-        message: `Leistungsbudget überschritten: ${fmtW(dr.watt)} von ${fmtW(dist.maxWatt)}.`,
-      });
+    if (dr.overBudget)
+      add('error', 'dist-budget', dist.name, `Leistungsbudget überschritten: ${fmtW(dr.watt)} von ${fmtW(dist.maxWatt)}.`);
+    if (dr.overPhase)
+      add('error', 'dist-phase', dist.name, `Phasenabsicherung überschritten: ${A(dr.maxPhaseAmps)} von ${A(dist.maxAmpsPerPhase)}.`);
+    else {
+      if (dr.pctOfPhaseLimit > project.warnPct)
+        add('warn', 'dist-high', dist.name, `Höchste Phase ${A(dr.maxPhaseAmps)}: Absicherung ${A(dist.maxAmpsPerPhase)} zu ${Math.round(dr.pctOfPhaseLimit)} % ausgelastet.`);
+      if (dr.imbalancePct > 25 && dr.maxPhaseAmps > 5)
+        add('warn', 'dist-imbalance', dist.name, `Schieflast ${dr.imbalancePct.toFixed(0)} % (L1 ${A(dr.amps.L1)} / L2 ${A(dr.amps.L2)} / L3 ${A(dr.amps.L3)}).`);
     }
-    if (dr.overPhase) {
-      issues.push({
-        level: 'error',
-        code: 'dist-phase',
-        scope: dist.name,
-        message: `Phasenabsicherung überschritten: ${dr.maxPhaseAmps.toFixed(1)} A von ${dist.maxAmpsPerPhase} A.`,
-      });
-    } else if (dr.imbalancePct > 25 && dr.maxPhaseAmps > 5) {
-      issues.push({
-        level: 'warn',
-        code: 'dist-imbalance',
-        scope: dist.name,
-        message: `Schieflast ${dr.imbalancePct.toFixed(0)} % (L1 ${dr.amps.L1.toFixed(1)} A / L2 ${dr.amps.L2.toFixed(1)} A / L3 ${dr.amps.L3.toFixed(1)} A).`,
-      });
-    }
+    // Der Neutralleiter ist meist nicht abgesichert – mehr als die Phasensicherung darf er nicht führen.
+    if (dist.maxAmpsPerPhase > 0 && dr.neutralAmps > dist.maxAmpsPerPhase && dr.neutralAmps > dr.maxPhaseAmps)
+      add('error', 'dist-neutral', dist.name, `Neutralleiter ${A(dr.neutralAmps)} über Absicherung ${A(dist.maxAmpsPerPhase)}.`);
+
+    checkCable(dist.name, 'Zuleitung', dist.cable, dr.cable, parentOutlet?.breakerAmps ?? dist.maxAmpsPerPhase);
+    if (dr.cable && (!parentOutlet || parentOutlet.threePhase) && !isThreePhaseCable(dr.cable.cable))
+      add('error', 'cable-phases', dist.name, `Drehstromverteiler mit ${dr.cable.cable.cores}-adriger Zuleitung ${dr.cable.cable.name}.`);
+
+    // Nur die erste Stelle melden, an der der Grenzwert reißt – alles dahinter liegt zwangsläufig auch darüber.
+    const busDrop = dr.watt > 0 && dr.busDropPct ? maxPhase(dr.busDropPct) : 0;
+    const parentDrop = parentOutlet ? (dropAt.get(dist.id) ?? 0) : 0;
+    if (busDrop > limit && parentDrop <= limit)
+      add('warn', 'cable-drop', dist.name, `Spannungsfall ab Einspeisung ${pct(busDrop)}, Grenzwert ${pct(limit)}.`);
 
     for (const outlet of dist.outlets) {
       const or = dr.direct.get(outlet.id)!;
-      const name = directOutletName(dist, outlet);
-      if (or.status === 'over') {
-        issues.push({
-          level: 'error',
-          code: 'outlet-breaker',
-          scope: `${dist.name} · ${name}`,
-          message: `${or.amps.toFixed(1)} A${outlet.threePhase ? ' je Phase' : ''} über Absicherung ${outlet.breakerAmps} A (${fmtW(or.watt)}).`,
-        });
-      } else if (or.status === 'warn') {
-        issues.push({
-          level: 'warn',
-          code: 'outlet-target',
-          scope: `${dist.name} · ${name}`,
-          message: `${fmtW(or.watt)} über eigenem Maximum ${fmtW(outlet.maxWatt)}.`,
-        });
-      }
+      const scope = `${dist.name} · ${directOutletName(dist, outlet)}`;
+      if (outlet.child) dropAt.set(outlet.child.id, busDrop);
+      checkOutlet(scope, outlet, or);
+      if (!outlet.child && or.watt > 0 && busDrop <= limit && (or.totalDropPct ?? 0) > limit)
+        add('warn', 'cable-drop', scope, `Spannungsfall ab Einspeisung ${pct(or.totalDropPct!)}, Grenzwert ${pct(limit)}.`);
       addFixtureTotals(outlet);
     }
 
     for (const box of dist.plugboxes) {
       const br = dr.boxes.get(box.id)!;
-      if (br.drop) {
-        if (br.drop.ampacityExceeded) {
-          issues.push({
-            level: 'error',
-            code: 'cable-ampacity',
-            scope: `${dist.name} · ${box.name}`,
-            message: `Zuleitung ${br.drop.cable.name}: ${br.drop.amps.toFixed(1)} A über Belastbarkeit ${br.drop.cable.maxAmps} A.`,
-          });
+      const scope = `${dist.name} · ${box.name}`;
+      const circuits = br.cable?.cable.circuits ?? 0;
+      const multicore = isMulticore(br.cable?.cable);
+
+      if (multicore) {
+        // Jeder Kreis hängt an der Sicherung seines Abgangs; die höchste entscheidet.
+        checkCable(scope, 'Zuleitung', box.cable, br.cable, Math.max(0, ...box.outlets.map((o) => o.breakerAmps)));
+        if (box.outlets.length > circuits)
+          add('error', 'cable-circuits', scope, `${box.outlets.length} Abgänge, aber ${br.cable!.cable.name} hat nur ${circuits} Kreise.`);
+      } else {
+        const feed = box.feedAmps ?? 0;
+        checkCable(scope, 'Zuleitung', box.cable, br.cable, feed);
+        if (br.cable && feed <= 0)
+          add('warn', 'cable-unprotected', scope, `Vorsicherung der Zuleitung nicht angegeben – Kabelschutz nicht geprüft.`);
+        if (br.cable && feed > 0) {
+          if (br.cable.amps > feed)
+            add('error', 'feed-breaker', scope, `${A(br.cable.amps)} über Vorsicherung ${A(feed)}.`);
+          else if (br.cable.amps > (feed * project.warnPct) / 100)
+            add('warn', 'feed-high', scope, `${A(br.cable.amps)}: Vorsicherung ${A(feed)} zu ${Math.round((br.cable.amps / feed) * 100)} % ausgelastet.`);
         }
-        if (!br.drop.ok) {
-          issues.push({
-            level: 'warn',
-            code: 'cable-drop',
-            scope: `${dist.name} · ${box.name}`,
-            message: `Spannungsfall ${br.drop.dropPct.toFixed(2)} % über Grenzwert ${project.maxVoltageDropPct} % (${br.drop.cable.name}, ${br.drop.lengthM} m).`,
-          });
-        }
+        const phases = new Set(box.outlets.filter((o) => br.outlets.get(o.id)!.watt > 0).map((o) => o.phase));
+        if (br.cable && !isThreePhaseCable(br.cable.cable) && phases.size > 1)
+          add('warn', 'cable-phases', scope, `${br.cable.cable.name} führt nur eine Phase, die Abgänge liegen aber auf ${[...phases].sort().join(', ')}.`);
+      }
+
+      if (br.worstDrop && br.worstDrop.pct > limit && busDrop <= limit) {
+        const worst = box.outlets.find((o) => o.id === br.worstDrop!.outletId)!;
+        add('warn', 'cable-drop', scope, `Spannungsfall ab Einspeisung bis ${outletName(box, worst)} ${pct(br.worstDrop.pct)}, Grenzwert ${pct(limit)}.`);
       }
       for (const outlet of box.outlets) {
-        const or = br.outlets.get(outlet.id)!;
-        const name = outletName(box, outlet);
-        if (or.status === 'over') {
-          issues.push({
-            level: 'error',
-            code: 'outlet-breaker',
-            scope: `${dist.name} · ${name}`,
-            message: `${or.amps.toFixed(1)} A über Absicherung ${outlet.breakerAmps} A (${fmtW(or.watt)}).`,
-          });
-        } else if (or.status === 'warn') {
-          issues.push({
-            level: 'warn',
-            code: 'outlet-target',
-            scope: `${dist.name} · ${name}`,
-            message: `${fmtW(or.watt)} über eigenem Maximum ${fmtW(outlet.maxWatt)}.`,
-          });
-        }
+        checkOutlet(`${dist.name} · ${outletName(box, outlet)}`, outlet, br.outlets.get(outlet.id)!);
         addFixtureTotals(outlet);
       }
     }

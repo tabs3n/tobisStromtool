@@ -205,7 +205,7 @@ export function MenuButton({
         <div className={`menu-list ${align}`}>
           {items.map((it) => (
             <button
-              key={it.label}
+              key={`${it.label}${it.hint ?? ''}`}
               className={it.separator ? 'sep' : undefined}
               onClick={() => {
                 setOpen(false);

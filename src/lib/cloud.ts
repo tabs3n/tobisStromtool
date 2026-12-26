@@ -1,5 +1,6 @@
 import { createClient, type RealtimeChannel } from '@supabase/supabase-js';
 import type { Project } from '../types';
+import { FatalSyncError, type SyncBase } from './cloudSync';
 import { parseProjectFile } from './projectFile';
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -13,8 +14,6 @@ function need() {
   if (!client) throw new Error('Online-Speicher nicht konfiguriert (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY fehlen).');
   return client;
 }
-
-const clientId = Math.random().toString(36).slice(2);
 
 /* ── Team-Passwort (nur im Browser gemerkt) ──────────────────────────── */
 
@@ -40,7 +39,7 @@ export function setPassword(pass: string | null) {
 
 function pass(): string {
   const p = getPassword();
-  if (!p) throw new Error(PASSWORD_MISSING);
+  if (!p) throw new FatalSyncError(PASSWORD_MISSING);
   return p;
 }
 
@@ -62,53 +61,95 @@ export interface ProjectSummary {
 
 export async function listCloudProjects(): Promise<ProjectSummary[]> {
   const { data, error } = await need().rpc('list_projects', { p_pass: pass() });
-  if (error) throw new Error(error.message);
+  if (error) throw toError(error);
   return (data ?? []) as ProjectSummary[];
 }
 
+/** Aus Datenbank- und Netzfehlern wird „endgültig“ oder „später nochmal versuchen“. */
+function toError(error: { message: string; code?: string }): Error {
+  // PGRST202: Funktion fehlt – schema.sql ist älter als die App. P0001: eigene raise-exception-Meldung.
+  if (error.code === 'PGRST202') return new FatalSyncError(SCHEMA_OUTDATED);
+  if (error.code === 'P0001') return new FatalSyncError(error.message);
+  return new Error(error.message);
+}
+
+const SCHEMA_OUTDATED = 'Datenbank ist nicht aktuell: supabase/schema.sql im SQL-Editor von Supabase ausführen.';
+
+/** Legt das Projekt online an (Version 1) und liefert die ID. */
 export async function createCloudProject(project: Project): Promise<string> {
   const { data, error } = await need().rpc('create_project', { p_pass: pass(), p_data: project });
-  if (error) throw new Error(error.message);
+  if (error) throw toError(error);
   return data as string;
 }
 
-export async function loadCloudProject(id: string): Promise<Project> {
+export async function loadCloudProject(id: string): Promise<SyncBase> {
   const { data, error } = await need().rpc('get_project', { p_pass: pass(), p_id: id });
-  if (error) throw new Error(error.message);
-  if (!data) throw new Error('Projekt nicht gefunden.');
-  return parseProjectFile(JSON.stringify(data));
+  if (error) throw toError(error);
+  if (!data) throw new FatalSyncError('Projekt nicht gefunden – es wurde online gelöscht.');
+  if (typeof data.version !== 'number') throw new FatalSyncError(SCHEMA_OUTDATED);
+  return { version: data.version, project: parseProjectFile(JSON.stringify(data.data)) };
 }
 
-export async function saveCloudProject(id: string, project: Project): Promise<void> {
-  const { error } = await need().rpc('save_project', { p_pass: pass(), p_id: id, p_data: project });
-  if (error) throw new Error(error.message);
+/** Speichert auf Basis von `version`; null, wenn online inzwischen ein anderer Stand liegt. */
+export async function saveCloudProject(id: string, project: Project, version: number): Promise<number | null> {
+  const { data, error } = await need().rpc('save_project', {
+    p_pass: pass(),
+    p_id: id,
+    p_data: project,
+    p_version: version,
+  });
+  if (error) throw toError(error);
+  return data as number | null;
 }
 
 export async function deleteCloudProject(id: string): Promise<void> {
   const { error } = await need().rpc('delete_project', { p_pass: pass(), p_id: id });
-  if (error) throw new Error(error.message);
+  if (error) throw toError(error);
 }
 
 export interface CloudChannel {
-  push: (project: Project) => void;
+  notify: () => void;
   close: () => void;
 }
 
-/** Live-Abgleich über einen Broadcast-Kanal pro Projekt. */
-export function joinCloudChannel(id: string, onRemote: (p: Project) => void): CloudChannel {
-  const channel: RealtimeChannel = need().channel(`project:${id}`, { config: { broadcast: { self: false } } });
-  channel
-    .on('broadcast', { event: 'project' }, ({ payload }) => {
-      if (payload?.sender === clientId) return;
-      try {
-        onRemote(parseProjectFile(JSON.stringify(payload.project)));
-      } catch {
-        /* defekte Nachricht ignorieren */
-      }
-    })
-    .subscribe();
+interface OpenChannel {
+  channel: RealtimeChannel;
+  listeners: Set<() => void>;
+  closeTimer?: ReturnType<typeof setTimeout>;
+}
+const openChannels = new Map<string, OpenChannel>();
+
+/**
+ * Live-Kanal pro Projekt. Er überträgt bewusst keine Projektdaten, nur „es gibt etwas Neues“: Der Kanal
+ * ist nicht passwortgeschützt, geladen wird deshalb immer über die Datenbankfunktion mit Passwort.
+ */
+export function joinCloudChannel(id: string, onNews: () => void): CloudChannel {
+  let entry = openChannels.get(id);
+  if (!entry) {
+    const listeners = new Set<() => void>();
+    const news = () => listeners.forEach((l) => l());
+    const channel = need().channel(`project:${id}`, { config: { broadcast: { self: false } } });
+    channel.on('broadcast', { event: 'changed' }, news).subscribe((state) => {
+      // Auch nach einem Verbindungsabbruch: Nachrichten aus der Zwischenzeit sind verloren.
+      if (state === 'SUBSCRIBED') news();
+    });
+    entry = { channel, listeners };
+    openChannels.set(id, entry);
+  }
+  const { channel, listeners } = entry;
+  clearTimeout(entry.closeTimer);
+  listeners.add(onNews);
   return {
-    push: (project) => void channel.send({ type: 'broadcast', event: 'project', payload: { sender: clientId, project } }),
-    close: () => void need().removeChannel(channel),
+    notify: () => void channel.send({ type: 'broadcast', event: 'changed', payload: {} }),
+    close: () => {
+      listeners.delete(onNews);
+      if (listeners.size > 0) return;
+      // Kurz offen lassen: Ein letztes Speichern wird noch gemeldet, erneutes Öffnen nutzt denselben Kanal.
+      clearTimeout(entry.closeTimer);
+      entry.closeTimer = setTimeout(() => {
+        openChannels.delete(id);
+        void need().removeChannel(channel);
+      }, 5000);
+    },
   };
 }

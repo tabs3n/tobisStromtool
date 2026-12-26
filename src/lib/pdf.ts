@@ -4,7 +4,7 @@ import type { FixtureType, Outlet, Project } from '../types';
 import type { OutletResult } from './calc';
 import { connectorLabel } from './defaults';
 import { PHASES } from '../types';
-import { calcProject, fmtWattPlain, nameOfOutlet, qtyOf } from './calc';
+import { calcProject, fmtWattPlain, isMulticore, nameOfOutlet, qtyOf } from './calc';
 import { flattenDistributors, ownOutlets } from './tree';
 import { safeFilename } from './projectFile';
 import { FONT, loadPdfFonts, registerPdfFonts, type PdfFonts } from './pdfFonts';
@@ -38,11 +38,14 @@ function readableOn([r, g, b]: RGB): RGB {
 }
 
 /** Ampelfarbe nach Auslastung in Prozent. */
-function loadColor(pct: number): RGB {
+function loadColor(pct: number, warnPct: number): RGB {
   if (pct > 100) return DANGER;
-  if (pct > 85) return WARN;
+  if (pct > warnPct) return WARN;
   return OK;
 }
+
+const fmtPct = (n: number) =>
+  `${n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
 
 const kW = (w: number) => `${(w / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} kW`;
 
@@ -184,7 +187,7 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
     const dr = result.distributors.get(dist.id)!;
     const usedFixtures = project.fixtures.filter((f) => ownOutlets(dist).some((o) => qtyOf(o, f.id) > 0));
 
-    ensure(58);
+    ensure(68);
 
     doc.setFont(FONT, 'bold').setFontSize(13).setTextColor(...INK);
     doc.text(dist.name, M, y + 3);
@@ -204,12 +207,12 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
       W - M,
       y - 1.4,
       dr.overBudget || dr.overPhase ? 'überlastet' : `${Math.round(worst)} % ausgelastet`,
-      loadColor(worst),
+      loadColor(worst, project.warnPct),
     );
     y += 6;
 
     // Panel mit Kennzahlen und Balken
-    const panelH = 40;
+    const panelH = 45;
     doc.setFillColor(...PANEL);
     doc.roundedRect(M, y, CW, panelH, 2, 2, 'F');
 
@@ -235,12 +238,12 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         'kW',
         dr.pctOfBudget,
         `${fmtWattPlain(dr.watt)} / ${fmtWattPlain(dist.maxWatt)} W`,
-        loadColor(dr.pctOfBudget),
+        loadColor(dr.pctOfBudget, project.warnPct),
       );
       by += 5.2;
     }
-    for (const p of PHASES) {
-      const a = dr.amps[p];
+    for (const p of [...PHASES, 'N' as const]) {
+      const a = p === 'N' ? dr.neutralAmps : dr.amps[p];
       const pct = dist.maxAmpsPerPhase > 0 ? (a / dist.maxAmpsPerPhase) * 100 : 0;
       barRow(
         M + 5,
@@ -251,11 +254,21 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         dist.maxAmpsPerPhase > 0
           ? `${a.toFixed(1)} A / ${dist.maxAmpsPerPhase} A   (${Math.round(pct)} %)`
           : `${a.toFixed(1)} A`,
-        loadColor(pct),
+        loadColor(pct, project.warnPct),
       );
       by += 5.2;
     }
     y += panelH + 5;
+    if (dr.cable) {
+      const bus = dr.busDropPct ? Math.max(...PHASES.map((p) => dr.busDropPct![p])) : 0;
+      doc.setFont(FONT, 'normal').setFontSize(8).setTextColor(...SUB);
+      doc.text(
+        `Zuleitung ${dr.cable.cable.name}, ${dr.cable.lengthM} m  ·  ΔU ab Einspeisung ${fmtPct(bus)}`,
+        M,
+        y,
+      );
+      y += 4;
+    }
 
     // ── Abgangstabelle ────────────────────────────────────────────────────
     const headRow: string[] = [
@@ -263,15 +276,16 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
       'Ph',
       'Watt',
       'A',
+      'ΔU',
       'Ziel W',
       'Auslastung',
       ...usedFixtures.map((f) => `${f.name}\n${f.watt} W`),
     ];
-    const LAST_COL = 5;
-    const FX_START = 6;
+    const BAR_COL = 6;
+    const FX_START = 7;
     const body: RowInput[] = [];
     const groupRows = new Set<number>();
-    const barMeta = new Map<number, { pct: number; limitPct: number | null; over: boolean }>();
+    const barMeta = new Map<number, { pct: number; limitPct: number | null; over: boolean; near: boolean }>();
     const overRows = new Set<number>();
 
     const addOutlet = (name: string, outlet: Outlet, or: OutletResult) => {
@@ -279,13 +293,20 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         pct: or.pctOfBreaker,
         limitPct: or.targetPct,
         over: or.status === 'over',
+        near: or.nearBreaker,
       });
       if (or.status === 'over') overRows.add(body.length);
       body.push([
-        outlet.child ? `${name} → ${outlet.child.name}` : name,
+        [
+          outlet.child ? `${name} → ${outlet.child.name}` : name,
+          or.cable && `${or.cable.cable.name}, ${or.cable.lengthM} m`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
         outlet.threePhase ? '3~' : outlet.phase,
         or.watt ? fmtWattPlain(or.watt) : '',
         or.watt ? or.amps.toFixed(1) : '',
+        or.watt && or.totalDropPct !== null ? fmtPct(or.totalDropPct) : '',
         outlet.maxWatt > 0 ? fmtWattPlain(outlet.maxWatt) : '',
         '',
         ...usedFixtures.map((f) => {
@@ -311,8 +332,14 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
 
     for (const box of dist.plugboxes) {
       const br = dr.boxes.get(box.id)!;
-      const cable = br.drop
-        ? `${br.drop.cable.name}, ${br.drop.lengthM} m · ΔU ${br.drop.dropPct.toFixed(2)} % (${br.drop.dropV.toFixed(1)} V)`
+      const cable = br.cable
+        ? [
+            `${br.cable.cable.name}, ${br.cable.lengthM} m`,
+            !isMulticore(br.cable.cable) && box.feedAmps && `Vorsicherung ${box.feedAmps} A`,
+            br.worstDrop && `ΔU max. ${fmtPct(br.worstDrop.pct)}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')
         : 'Zuleitung nicht definiert';
       groupRows.add(body.length);
       body.push([
@@ -353,8 +380,9 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         1: { halign: 'center', cellWidth: 8 },
         2: { cellWidth: 15 },
         3: { cellWidth: 11 },
-        4: { cellWidth: 15 },
-        5: { cellWidth: 30 },
+        4: { cellWidth: 13 },
+        5: { cellWidth: 15 },
+        6: { cellWidth: 30 },
       },
       didParseCell: (data: CellHookData) => {
         if (data.section === 'head' && data.column.index >= FX_START) {
@@ -387,7 +415,7 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         }
       },
       didDrawCell: (data: CellHookData) => {
-        if (data.section !== 'body' || data.column.index !== LAST_COL) return;
+        if (data.section !== 'body' || data.column.index !== BAR_COL) return;
         const meta = barMeta.get(data.row.index);
         if (!meta) return;
         const h = 2.6;
@@ -398,7 +426,7 @@ export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
         doc.roundedRect(bx, by2, bw, h, h / 2, h / 2, 'F');
         const fw = (Math.min(100, Math.max(0, meta.pct)) / 100) * bw;
         if (fw > 0.6) {
-          doc.setFillColor(...(meta.over ? DANGER : OK));
+          doc.setFillColor(...(meta.over ? DANGER : meta.near ? WARN : OK));
           doc.roundedRect(bx, by2, fw, h, h / 2, h / 2, 'F');
         }
         if (meta.limitPct != null && meta.limitPct > 0 && meta.limitPct < 100) {
