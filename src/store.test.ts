@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
   const mem = new Map<string, string>();
@@ -86,4 +86,57 @@ it('repariert Projekte, in denen cos φ oder Spannung als 0 gespeichert wurde', 
   expect(p).toMatchObject({ cosPhi: 0.95, voltage: 230, conductivity: 56 });
   p.distributors[0].plugboxes[0].outlets[0].loads = [{ fixtureId: 'fx_forte', qty: 10 }];
   expect(calcProject(p).issues.map((i) => i.code)).toContain('outlet-breaker');
+});
+
+describe('Rückgängig', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const pause = () => vi.advanceTimersByTime(1000);
+
+  it('macht Schritte rückgängig und wiederholt sie, Tippen zählt als ein Schritt', () => {
+    const start = s().project;
+    for (const name of ['S', 'Sh', 'Show']) s().patchProject({ name });
+    pause();
+    s().removeDistributor(dists()[0].id);
+    s().undo();
+    expect(dists()).toHaveLength(1);
+    expect(s().project.name).toBe('Show');
+    s().undo();
+    expect(s().project).toBe(start);
+    s().redo();
+    s().redo();
+    expect(dists()).toHaveLength(0);
+  });
+
+  it('fasst verschiedene Aktionen nicht zusammen, auch wenn sie schnell kommen', () => {
+    const d = dists()[0];
+    s().bumpQty(d.id, d.plugboxes[0].id, d.plugboxes[0].outlets[0].id, 'fx_forte', 1);
+    s().bumpQty(d.id, d.plugboxes[0].id, d.plugboxes[0].outlets[3].id, 'fx_forte', 1);
+    s().balancePhases(d.id, 'loads');
+    s().undo();
+    const used = () => dists()[0].plugboxes[0].outlets.flatMap((o, i) => (o.loads.length ? [i] : []));
+    expect(used()).toEqual([0, 3]);
+    s().undo();
+    expect(used()).toEqual([0]);
+  });
+
+  it('lässt Änderungen anderer Bearbeiter stehen', () => {
+    const base = s().project;
+    s().commitCloud({ id: 'x', version: 1, project: base }, base);
+    s().patchProject({ name: 'Meins' });
+    const merged = { ...s().project, venue: 'von Kollegen' };
+    s().commitCloud({ id: 'x', version: 2, project: merged }, merged);
+    s().undo();
+    expect(s().project).toMatchObject({ name: base.name, venue: 'von Kollegen' });
+    s().redo();
+    expect(s().project).toMatchObject({ name: 'Meins', venue: 'von Kollegen' });
+  });
+
+  it('ein neues Projekt leert den Verlauf', () => {
+    s().patchProject({ name: 'Alt' });
+    s().newProject();
+    const p = s().project;
+    s().undo();
+    expect(s().project).toBe(p);
+  });
 });

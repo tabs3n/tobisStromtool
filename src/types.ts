@@ -30,6 +30,8 @@ export interface Outlet {
   nameOverride?: string;
   /** Netzphase der Zuleitung (bei dreiphasigen Abgängen ohne Bedeutung). */
   phase: PhaseId;
+  /** Von der automatischen Phasenverteilung ausgenommen. */
+  phaseLocked?: boolean;
   /** Steckertyp, Schlüssel aus CONNECTORS (z. B. "cee32-3p"); leer bei Plugbox-Abgängen. */
   connector?: string;
   /** Drehstrom-Abgang: Last verteilt sich gleichmäßig auf L1/L2/L3, Absicherung gilt je Phase. */
@@ -115,6 +117,8 @@ export interface CableType {
   maxAmps: number;
   /** Lastkabel: Anzahl eigenständiger Wechselstromkreise (z. B. 6 bei 18G2,5). */
   circuits?: number;
+  /** Vorhandene Längen in m für die Packliste. */
+  stockLengths?: number[];
 }
 
 export interface Project {

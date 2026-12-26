@@ -84,6 +84,7 @@ function DistributorCard({
   const remove = useStore((s) => s.removeDistributor);
   const move = useStore((s) => s.moveDistributor);
   const addPlugBox = useStore((s) => s.addPlugBox);
+  const balancePhases = useStore((s) => s.balancePhases);
   const fixtures = useStore((s) => s.project.fixtures);
   const voltage = useStore((s) => s.project.voltage);
   const cosPhi = useStore((s) => s.project.cosPhi);
@@ -223,6 +224,22 @@ function DistributorCard({
               </button>
             </>
           )}
+          <MenuButton
+            label="Phasen ▾"
+            title="Last möglichst gleichmäßig auf L1/L2/L3 verteilen"
+            items={[
+              {
+                label: 'Bestückung tauschen',
+                hint: 'Verdrahtung bleibt. Getauscht wird nur innerhalb einer Plugbox bzw. zwischen gleichen Ausgängen.',
+                onClick: () => balancePhases(dist.id, 'loads'),
+              },
+              {
+                label: 'Phasen neu zuordnen',
+                hint: 'Bestückung bleibt. Nur sinnvoll, wenn die Phasen am Verteiler frei steckbar sind.',
+                onClick: () => balancePhases(dist.id, 'phases'),
+              },
+            ]}
+          />
           <button
             className="btn icon"
             title="Als Vorlage speichern (Ausgänge und Absicherung)"
@@ -474,6 +491,7 @@ function OutletRow({
       ) : (
         <button className={`phase-badge phase-${outlet.phase}`} onClick={cyclePhase} title="Netzphase wechseln">
           {outlet.phase}
+          {outlet.phaseLocked && <span title="Phase fixiert">·</span>}
         </button>
       )}
       <div className="outlet-body">

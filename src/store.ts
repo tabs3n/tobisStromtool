@@ -16,6 +16,8 @@ import {
   templateFromDistributor,
 } from './lib/defaults';
 import { findDistributor, flattenDistributors, ownOutlets } from './lib/tree';
+import { balanceDistributor, type BalanceMode } from './lib/balance';
+import { clearHistory, record, takeRedo, takeUndo } from './lib/history';
 import { normalizeProject } from './lib/projectFile';
 import { uid } from './lib/uid';
 import type { SyncBase, SyncStatus } from './lib/cloudSync';
@@ -55,6 +57,8 @@ export interface StoreState {
   /** Erhöht sich, um das Laden des Online-Projekts erneut anzustoßen (z. B. nach Passworteingabe). */
   cloudNonce: number;
   browserOpen: boolean;
+  /** Kurze Rückmeldung am unteren Rand. */
+  notice: string | null;
 
   retryCloud: () => void;
   setBrowserOpen: (open: boolean) => void;
@@ -103,6 +107,12 @@ export interface StoreState {
   removeCableType: (id: string) => void;
 
   selectOutlet: (sel: StoreState['selectedOutlet']) => void;
+
+  undo: () => void;
+  redo: () => void;
+  /** Verteilt die Last eines Verteilers möglichst gleichmäßig auf L1/L2/L3. */
+  balancePhases: (distId: string, mode: BalanceMode) => void;
+  setNotice: (text: string | null) => void;
 }
 
 function moveInArray<T>(arr: T[], index: number, dir: -1 | 1) {
@@ -112,9 +122,31 @@ function moveInArray<T>(arr: T[], index: number, dir: -1 | 1) {
   arr.splice(target, 0, item);
 }
 
+/** Woher eine Projektänderung kommt; nur eigene Bearbeitungen landen im Verlauf. */
+let origin: 'edit' | 'other' = 'edit';
+function untracked(fn: () => void) {
+  origin = 'other';
+  try {
+    fn();
+  } finally {
+    origin = 'edit';
+  }
+}
+
+/** Stelle, an der gerade getippt wird; fasst Tastendrücke im Verlauf zu einem Schritt zusammen. */
+let place: string | null = null;
+function typingAt(parts: string[], patch: object, fn: () => void) {
+  place = [...parts, ...Object.keys(patch)].join('|');
+  try {
+    fn();
+  } finally {
+    place = null;
+  }
+}
+
 export const useStore = create<StoreState>()(
   persist(
-    immer((set) => ({
+    immer((set, get) => ({
       project: createEmptyProject(),
       selectedOutlet: null,
       cloudId: null,
@@ -123,6 +155,7 @@ export const useStore = create<StoreState>()(
       cloudBase: null,
       cloudNonce: 0,
       browserOpen: false,
+      notice: null,
 
       retryCloud: () =>
         set((s) => {
@@ -151,29 +184,34 @@ export const useStore = create<StoreState>()(
         }),
 
       commitCloud: (base, project) =>
-        set((s) => {
-          s.cloudBase = base;
-          if (!project) return;
-          s.project = project;
-          pruneSelection(s);
+        untracked(() => {
+          // Ein anderes Projekt wird geöffnet – der Verlauf des alten passt nicht dazu.
+          if (!get().cloudBase && project && project !== get().project) clearHistory();
+          set((s) => {
+            s.cloudBase = base;
+            if (!project) return;
+            s.project = project;
+            pruneSelection(s);
+          });
         }),
 
       replaceProject: (p) =>
-        set((s) => {
-          s.project = p;
-          s.selectedOutlet = null;
+        untracked(() => {
+          clearHistory();
+          set((s) => {
+            s.project = p;
+            s.selectedOutlet = null;
+          });
         }),
 
-      newProject: () =>
-        set((s) => {
-          s.project = createEmptyProject();
-          s.selectedOutlet = null;
-        }),
+      newProject: () => get().replaceProject(createEmptyProject()),
 
       patchProject: (patch) =>
-        set((s) => {
-          Object.assign(s.project, patch);
-        }),
+        typingAt(['project'], patch, () =>
+          set((s) => {
+            Object.assign(s.project, patch);
+          }),
+        ),
 
       setAllOutletMaxWatt: (maxWatt) =>
         set((s) => {
@@ -225,10 +263,12 @@ export const useStore = create<StoreState>()(
         }),
 
       updateDistributor: (id, patch) =>
-        set((s) => {
-          const d = findDistributor(s.project, id);
-          if (d) Object.assign(d, patch);
-        }),
+        typingAt(['dist', id], patch, () =>
+          set((s) => {
+            const d = findDistributor(s.project, id);
+            if (d) Object.assign(d, patch);
+          }),
+        ),
 
       removeDistributor: (id) =>
         set((s) => {
@@ -257,10 +297,12 @@ export const useStore = create<StoreState>()(
         }),
 
       updatePlugBox: (distId, boxId, patch) =>
-        set((s) => {
-          const { box } = locate(s.project, distId, boxId);
-          if (box) Object.assign(box, patch);
-        }),
+        typingAt(['box', boxId], patch, () =>
+          set((s) => {
+            const { box } = locate(s.project, distId, boxId);
+            if (box) Object.assign(box, patch);
+          }),
+        ),
 
       removePlugBox: (distId, boxId) =>
         set((s) => {
@@ -324,50 +366,56 @@ export const useStore = create<StoreState>()(
         }),
 
       updateOutlet: (distId, boxId, outletId, patch) =>
-        set((s) => {
-          const { outlet } = locate(s.project, distId, boxId, outletId);
-          if (!outlet) return;
-          const before = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
-          Object.assign(outlet, patch);
-          const { child } = outlet;
-          const after = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
-          if (!child || (before.amps === after.amps && before.threePhase === after.threePhase)) return;
-          // Zuleitung des Unterverteilers folgt dem Abgang – außer sie wurde von Hand geändert.
-          if (child.maxWatt === budgetFromAmps(before.amps, s.project, before.threePhase))
-            child.maxWatt = budgetFromAmps(after.amps, s.project, after.threePhase);
-          if (child.maxAmpsPerPhase === before.amps) child.maxAmpsPerPhase = after.amps;
-        }),
+        typingAt(['outlet', outletId], patch, () =>
+          set((s) => {
+            const { outlet } = locate(s.project, distId, boxId, outletId);
+            if (!outlet) return;
+            const before = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
+            Object.assign(outlet, patch);
+            const { child } = outlet;
+            const after = { amps: outlet.breakerAmps, threePhase: !!outlet.threePhase };
+            if (!child || (before.amps === after.amps && before.threePhase === after.threePhase)) return;
+            // Zuleitung des Unterverteilers folgt dem Abgang – außer sie wurde von Hand geändert.
+            if (child.maxWatt === budgetFromAmps(before.amps, s.project, before.threePhase))
+              child.maxWatt = budgetFromAmps(after.amps, s.project, after.threePhase);
+            if (child.maxAmpsPerPhase === before.amps) child.maxAmpsPerPhase = after.amps;
+          }),
+        ),
 
       setQty: (distId, boxId, outletId, fixtureId, qty) =>
-        set((s) => {
-          const { outlet } = locate(s.project, distId, boxId, outletId);
-          if (!outlet) return;
-          const clean = Math.max(0, Math.round(qty || 0));
-          const existing = outlet.loads.find((l) => l.fixtureId === fixtureId);
-          if (clean === 0) {
-            outlet.loads = outlet.loads.filter((l) => l.fixtureId !== fixtureId);
-          } else if (existing) {
-            existing.qty = clean;
-          } else {
-            outlet.loads.push({ fixtureId, qty: clean });
-          }
-        }),
+        typingAt(['qty', outletId, fixtureId], {}, () =>
+          set((s) => {
+            const { outlet } = locate(s.project, distId, boxId, outletId);
+            if (!outlet) return;
+            const clean = Math.max(0, Math.round(qty || 0));
+            const existing = outlet.loads.find((l) => l.fixtureId === fixtureId);
+            if (clean === 0) {
+              outlet.loads = outlet.loads.filter((l) => l.fixtureId !== fixtureId);
+            } else if (existing) {
+              existing.qty = clean;
+            } else {
+              outlet.loads.push({ fixtureId, qty: clean });
+            }
+          }),
+        ),
 
       /** Relativ ändern – bleibt auch bei schnellen Klicks auf +/− korrekt. */
       bumpQty: (distId, boxId, outletId, fixtureId, delta) =>
-        set((s) => {
-          const { outlet } = locate(s.project, distId, boxId, outletId);
-          if (!outlet) return;
-          const existing = outlet.loads.find((l) => l.fixtureId === fixtureId);
-          const next = Math.max(0, (existing?.qty ?? 0) + delta);
-          if (next === 0) {
-            outlet.loads = outlet.loads.filter((l) => l.fixtureId !== fixtureId);
-          } else if (existing) {
-            existing.qty = next;
-          } else {
-            outlet.loads.push({ fixtureId, qty: next });
-          }
-        }),
+        typingAt(['qty', outletId, fixtureId], {}, () =>
+          set((s) => {
+            const { outlet } = locate(s.project, distId, boxId, outletId);
+            if (!outlet) return;
+            const existing = outlet.loads.find((l) => l.fixtureId === fixtureId);
+            const next = Math.max(0, (existing?.qty ?? 0) + delta);
+            if (next === 0) {
+              outlet.loads = outlet.loads.filter((l) => l.fixtureId !== fixtureId);
+            } else if (existing) {
+              existing.qty = next;
+            } else {
+              outlet.loads.push({ fixtureId, qty: next });
+            }
+          }),
+        ),
 
       clearOutlet: (distId, boxId, outletId) =>
         set((s) => {
@@ -387,10 +435,12 @@ export const useStore = create<StoreState>()(
         }),
 
       updateFixture: (id, patch) =>
-        set((s) => {
-          const f = s.project.fixtures.find((x) => x.id === id);
-          if (f) Object.assign(f, patch);
-        }),
+        typingAt(['fixture', id], patch, () =>
+          set((s) => {
+            const f = s.project.fixtures.find((x) => x.id === id);
+            if (f) Object.assign(f, patch);
+          }),
+        ),
 
       removeFixture: (id) =>
         set((s) => {
@@ -421,10 +471,12 @@ export const useStore = create<StoreState>()(
         }),
 
       updateCableType: (id, patch) =>
-        set((s) => {
-          const c = s.project.cableTypes.find((x) => x.id === id);
-          if (c) Object.assign(c, patch);
-        }),
+        typingAt(['cable', id], patch, () =>
+          set((s) => {
+            const c = s.project.cableTypes.find((x) => x.id === id);
+            if (c) Object.assign(c, patch);
+          }),
+        ),
 
       removeCableType: (id) =>
         set((s) => {
@@ -437,6 +489,47 @@ export const useStore = create<StoreState>()(
       selectOutlet: (sel) =>
         set((s) => {
           s.selectedOutlet = sel;
+        }),
+
+      undo: () =>
+        untracked(() => {
+          const p = takeUndo(get().project);
+          if (!p) return;
+          set((s) => {
+            s.project = p;
+            s.notice = null;
+            pruneSelection(s);
+          });
+        }),
+
+      redo: () =>
+        untracked(() => {
+          const p = takeRedo(get().project);
+          if (!p) return;
+          set((s) => {
+            s.project = p;
+            s.notice = null;
+            pruneSelection(s);
+          });
+        }),
+
+      balancePhases: (distId, mode) => {
+        const r = balanceDistributor(get().project, distId, mode);
+        const pct = (n: number) => `${Math.round(n)} %`;
+        const other =
+          mode === 'loads' && r.after > 25 ? ' Mehr geht nur mit „Phasen neu zuordnen“ oder anderer Aufteilung.' : '';
+        set((s) => {
+          if (r.changed > 0) s.project = r.project;
+          s.notice =
+            r.changed > 0
+              ? `Schieflast ${pct(r.before)} → ${pct(r.after)}, ${r.changed} Abgänge geändert.${other}`
+              : `Besser geht es so nicht (Schieflast ${pct(r.before)}).${other}`;
+        });
+      },
+
+      setNotice: (text) =>
+        set((s) => {
+          s.notice = text;
         }),
     })),
     {
@@ -451,3 +544,7 @@ export const useStore = create<StoreState>()(
     },
   ),
 );
+
+useStore.subscribe((s, prev) => {
+  if (origin === 'edit' && s.project !== prev.project) record(prev.project, s.project, place);
+});

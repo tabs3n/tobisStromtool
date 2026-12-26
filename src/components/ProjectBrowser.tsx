@@ -45,6 +45,7 @@ function PasswordGate({ onDone }: { onDone: () => void }) {
   return (
     <form
       className="pb-gate"
+      data-local-input
       onSubmit={(e) => {
         e.preventDefault();
         void submit();

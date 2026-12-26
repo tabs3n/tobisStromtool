@@ -6,6 +6,7 @@ import { fmtW, type ProjectResult } from '../lib/calc';
 import { listBackups, stashProject } from '../lib/backup';
 import { normalizeProject, pickProjectFile, saveProjectFile } from '../lib/projectFile';
 import { MenuButton, TextInput } from './ui';
+import { UndoButtons } from './Undo';
 
 const CLOUD_LABEL = {
   idle: 'Online',
@@ -106,6 +107,8 @@ export function TopBar({ result }: { result: ProjectResult }) {
         placeholder="Datum"
         style={{ width: 90, color: 'var(--text-2)' }}
       />
+
+      <UndoButtons />
 
       <span className="spacer" />
 

@@ -172,6 +172,20 @@ export function OutletModal({ result }: { result: ProjectResult }) {
           <input type="checkbox" checked={outlet.enabled} onChange={(e) => patch({ enabled: e.target.checked })} />
           <span style={{ fontSize: 12, textTransform: 'none', color: 'var(--text-2)' }}>aktiv</span>
         </label>
+        {!outlet.threePhase && (
+          <label
+            className="field"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'end' }}
+            title="Die automatische Phasenverteilung lässt diesen Abgang in Ruhe"
+          >
+            <input
+              type="checkbox"
+              checked={!!outlet.phaseLocked}
+              onChange={(e) => patch({ phaseLocked: e.target.checked || undefined })}
+            />
+            <span style={{ fontSize: 12, textTransform: 'none', color: 'var(--text-2)' }}>fixiert</span>
+          </label>
+        )}
         <label className="field" style={{ flex: 1, minWidth: 140 }}>
           <span>Notiz</span>
           <TextInput value={outlet.note ?? ''} onChange={(v) => patch({ note: v || undefined })} style={{ width: '100%' }} />
@@ -207,7 +221,7 @@ export function OutletModal({ result }: { result: ProjectResult }) {
               <MenuButton label="↳ Verteiler anschließen" align="left" items={templateItems} />
             </div>
           )}
-      <div className="row" style={{ marginBottom: 6 }}>
+      <div className="row" data-local-input style={{ marginBottom: 6 }}>
         <TextInput value={filter} onChange={setFilter} placeholder="Verbraucher suchen…" style={{ flex: 1 }} />
       </div>
 
