@@ -15,9 +15,10 @@ import {
   nextPlugBoxName,
   templateFromDistributor,
 } from './lib/defaults';
-import { findDistributor, flattenDistributors } from './lib/tree';
+import { findDistributor, flattenDistributors, ownOutlets } from './lib/tree';
 import { normalizeProject } from './lib/projectFile';
 import { uid } from './lib/uid';
+import type { SyncBase, SyncStatus } from './lib/cloudSync';
 
 /** boxId für direkte Verteilerausgänge (statt einer Plugbox-ID). */
 export const DIRECT = '';
@@ -47,7 +48,9 @@ export interface StoreState {
   selectedOutlet: { distId: string; boxId: string; outletId: string } | null;
   /** ID des online geteilten Projekts (aus dem URL-Hash), sonst null. */
   cloudId: string | null;
-  cloudStatus: 'idle' | 'loading' | 'saving' | 'synced' | 'error';
+  cloudStatus: 'idle' | SyncStatus;
+  /** Letzter abgeglichener Online-Stand; wird mit dem Projekt gespeichert, damit Offline-Änderungen ein Neuladen überstehen. */
+  cloudBase: (SyncBase & { id: string }) | null;
   cloudError: string | null;
   /** Erhöht sich, um das Laden des Online-Projekts erneut anzustoßen (z. B. nach Passworteingabe). */
   cloudNonce: number;
@@ -57,8 +60,8 @@ export interface StoreState {
   setBrowserOpen: (open: boolean) => void;
   setCloud: (id: string | null) => void;
   setCloudStatus: (status: StoreState['cloudStatus'], error?: string) => void;
-  /** Projektstand von einem anderen Bearbeiter übernehmen (Auswahl bleibt erhalten). */
-  applyRemoteProject: (p: Project) => void;
+  /** Abgeglichenen Online-Stand merken und ggf. das zusammengeführte Projekt übernehmen (Auswahl bleibt erhalten). */
+  commitCloud: (base: SyncBase & { id: string }, project?: Project) => void;
 
   replaceProject: (p: Project) => void;
   newProject: () => void;
@@ -82,7 +85,6 @@ export interface StoreState {
   removePlugBox: (distId: string, boxId: string) => void;
   duplicatePlugBox: (distId: string, boxId: string) => void;
   movePlugBox: (distId: string, boxId: string, dir: -1 | 1) => void;
-  setBoxCable: (distId: string, boxId: string, cableTypeId: string | null, lengthM: number) => void;
   removeOutlet: (distId: string, boxId: string, outletId: string) => void;
   setOutletCount: (distId: string, boxId: string, count: number) => void;
 
@@ -118,6 +120,7 @@ export const useStore = create<StoreState>()(
       cloudId: null,
       cloudStatus: 'idle',
       cloudError: null,
+      cloudBase: null,
       cloudNonce: 0,
       browserOpen: false,
 
@@ -133,6 +136,8 @@ export const useStore = create<StoreState>()(
 
       setCloud: (id) =>
         set((s) => {
+          // Der gemerkte Stand gilt nur für genau dieses Online-Projekt.
+          if (s.cloudBase?.id !== id) s.cloudBase = null;
           if (s.cloudId === id) return;
           s.cloudId = id;
           s.cloudStatus = 'idle';
@@ -145,11 +150,12 @@ export const useStore = create<StoreState>()(
           s.cloudError = error ?? null;
         }),
 
-      applyRemoteProject: (p) =>
+      commitCloud: (base, project) =>
         set((s) => {
-          s.project = p;
-          const sel = s.selectedOutlet;
-          if (sel && !locate(p, sel.distId, sel.boxId, sel.outletId).outlet) s.selectedOutlet = null;
+          s.cloudBase = base;
+          if (!project) return;
+          s.project = project;
+          pruneSelection(s);
         }),
 
       replaceProject: (p) =>
@@ -200,6 +206,9 @@ export const useStore = create<StoreState>()(
             amps: outlet.breakerAmps,
             threePhase: !!outlet.threePhase,
           });
+          // Die Leitung am Abgang ist jetzt die Zuleitung des Unterverteilers.
+          outlet.child.cable = outlet.cable;
+          outlet.cable = undefined;
           outlet.loads = [];
         }),
 
@@ -282,14 +291,6 @@ export const useStore = create<StoreState>()(
             dist.plugboxes.findIndex((b) => b.id === boxId),
             dir,
           );
-        }),
-
-      setBoxCable: (distId, boxId, cableTypeId, lengthM) =>
-        set((s) => {
-          const { box } = locate(s.project, distId, boxId);
-          if (!box) return;
-          if (!cableTypeId) box.cable = undefined;
-          else box.cable = { cableTypeId, lengthM };
         }),
 
       removeOutlet: (distId, boxId, outletId) =>
@@ -429,7 +430,8 @@ export const useStore = create<StoreState>()(
         set((s) => {
           s.project.cableTypes = s.project.cableTypes.filter((c) => c.id !== id);
           for (const { dist } of flattenDistributors(s.project))
-            for (const b of dist.plugboxes) if (b.cable?.cableTypeId === id) b.cable = undefined;
+            for (const x of [dist, ...dist.plugboxes, ...ownOutlets(dist)])
+              if (x.cable?.cableTypeId === id) x.cable = undefined;
         }),
 
       selectOutlet: (sel) =>
@@ -439,11 +441,12 @@ export const useStore = create<StoreState>()(
     })),
     {
       name: 'stromtool-project-v1',
-      partialize: (s) => ({ project: s.project }) as never,
+      partialize: (s) => ({ project: s.project, cloudBase: s.cloudBase }) as never,
       // Ältere gespeicherte Projekte kennen direkte Ausgänge und Vorlagen noch nicht.
       merge: (persisted, current) => {
-        const p = (persisted as { project?: Project } | undefined)?.project;
-        return { ...current, project: p ? normalizeProject(p) : current.project };
+        const saved = persisted as Partial<Pick<StoreState, 'project' | 'cloudBase'>> | undefined;
+        if (!saved?.project) return current;
+        return { ...current, project: normalizeProject(saved.project), cloudBase: saved.cloudBase ?? null };
       },
     },
   ),

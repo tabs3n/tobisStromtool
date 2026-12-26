@@ -1,5 +1,5 @@
 import { useStore } from '../store';
-import { flattenDistributors } from '../lib/tree';
+import { flattenDistributors, ownOutlets } from '../lib/tree';
 import { fmtWattPlain, type ProjectResult } from '../lib/calc';
 import { NumInput, TextInput } from './ui';
 
@@ -107,8 +107,8 @@ export function CableLibrary() {
 
   const usage = new Map<string, number>();
   for (const { dist: d } of flattenDistributors({ distributors }))
-    for (const b of d.plugboxes)
-      if (b.cable) usage.set(b.cable.cableTypeId, (usage.get(b.cable.cableTypeId) ?? 0) + 1);
+    for (const x of [d, ...d.plugboxes, ...ownOutlets(d)])
+      if (x.cable) usage.set(x.cable.cableTypeId, (usage.get(x.cable.cableTypeId) ?? 0) + 1);
 
   return (
     <div className="card">
@@ -116,7 +116,9 @@ export function CableLibrary() {
       <p className="hint">
         Querschnitt und Aderzahl bestimmen den Spannungsfall. Ab 4 Adern wird als Drehstrom gerechnet, inklusive
         Rückstrom über den Neutralleiter bei Schieflast. 1 Ader steht für einen Satz Einzeladern (Powerlock) und
-        zählt ebenfalls als Drehstrom. Bei 2 oder 3 Adern liegt die ganze Box auf einer Phase.
+        zählt ebenfalls als Drehstrom. Bei 2 oder 3 Adern liegt alles auf einer Phase. Bei Lastkabeln gibt „Kreise“
+        an, wie viele Abgänge ein eigenes Adernpaar haben; die Belastbarkeit wird dann nach Zahl der belasteten
+        Kreise gemindert (DIN VDE 0298-4). Alle Ampere-Werte sind Richtwerte, maßgeblich ist das Datenblatt.
       </p>
       <table className="list">
         <thead>
@@ -124,6 +126,7 @@ export function CableLibrary() {
             <th>Name</th>
             <th className="num">Querschnitt mm²</th>
             <th className="num">Adern</th>
+            <th className="num">Kreise</th>
             <th className="num">Belastbarkeit A</th>
             <th className="num">verwendet</th>
             <th style={{ width: 40 }} />
@@ -140,6 +143,18 @@ export function CableLibrary() {
               </td>
               <td className="num">
                 <NumInput value={c.cores} onChange={(v) => update(c.id, { cores: v })} min={1} style={{ width: 60 }} />
+              </td>
+              <td className="num">
+                <NumInput
+                  value={c.circuits ?? 0}
+                  onChange={(v) => update(c.id, { circuits: v > 1 ? Math.round(v) : undefined })}
+                  min={0}
+                  blankZero
+                  commitOnBlur
+                  placeholder="–"
+                  title="Nur Lastkabel: Anzahl eigenständiger Stromkreise"
+                  style={{ width: 60 }}
+                />
               </td>
               <td className="num">
                 <NumInput value={c.maxAmps} onChange={(v) => update(c.id, { maxAmps: v })} min={0} />

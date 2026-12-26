@@ -4,11 +4,12 @@ import { PHASES, type Outlet, type PhaseId } from '../types';
 import { fmtWattPlain, outletName, qtyOf, type OutletResult, type ProjectResult } from '../lib/calc';
 import { connectorLabel, directOutletName } from '../lib/defaults';
 import { flattenDistributors } from '../lib/tree';
+import { fmtPct } from './CableFields';
 import { NumInput } from './ui';
 
-/** Abgang, Ph, Watt, A, Max W */
-const FIXED_COLS = 5;
-const COL_W = [130, 52, 78, 58, 72];
+/** Abgang, Ph, Watt, A, ΔU, Max W */
+const FIXED_COLS = 6;
+const COL_W = [130, 52, 78, 58, 62, 72];
 const FX_COL_W = 58;
 
 function rgb(hex: string): [number, number, number] {
@@ -61,6 +62,7 @@ export function MatrixView({ result }: { result: ProjectResult }) {
             <th>Ph</th>
             <th>Watt</th>
             <th>A</th>
+            <th title="Spannungsfall ab Einspeisung">ΔU</th>
             <th>Max W</th>
             {fixtures.map((f, i) => (
               <th
@@ -110,6 +112,9 @@ export function MatrixView({ result }: { result: ProjectResult }) {
                   </td>
                   <td className={`num ${cls}`}>{or.watt ? fmtWattPlain(or.watt) : ''}</td>
                   <td className={`num ${cls}`}>{or.watt ? or.amps.toFixed(1) : ''}</td>
+                  <td className={`num ${(or.totalDropPct ?? 0) > project.maxVoltageDropPct ? 'val-over' : ''}`}>
+                    {or.watt && or.totalDropPct !== null ? fmtPct(or.totalDropPct) : ''}
+                  </td>
                   <td className="cell-input">
                     <NumInput
                       value={o.maxWatt}
@@ -163,6 +168,7 @@ export function MatrixView({ result }: { result: ProjectResult }) {
                     {dist.maxWatt > 0 && ` von ${fmtWattPlain(dist.maxWatt)} W · frei ${fmtWattPlain(dr.remainingWatt)} W`}
                     {' · '}
                     {PHASES.map((p) => `${p} ${dr.amps[p].toFixed(1)} A`).join(' / ')}
+                    {dr.cable && ` · ${dr.cable.cable.name}, ${dr.cable.lengthM} m`}
                   </td>
                 </tr>
                 {dist.outlets.length > 0 && (
@@ -185,8 +191,7 @@ export function MatrixView({ result }: { result: ProjectResult }) {
                         <td className="wide" colSpan={totalCols - 1}>
                           {fmtWattPlain(br.watt)} W · L1 {br.amps.L1.toFixed(1)} / L2 {br.amps.L2.toFixed(1)} / L3{' '}
                           {br.amps.L3.toFixed(1)} A
-                          {br.drop &&
-                            ` · ${br.drop.cable.name}, ${br.drop.lengthM} m → ΔU ${br.drop.dropPct.toFixed(2)} %`}
+                          {br.cable && ` · ${br.cable.cable.name}, ${br.cable.lengthM} m`}
                         </td>
                       </tr>
                       {box.outlets.map((o, i) => outletRow(box.id, outletName(box, o), o, br.outlets.get(o.id)!, i))}
@@ -200,6 +205,7 @@ export function MatrixView({ result }: { result: ProjectResult }) {
             <td>Gesamt</td>
             <td />
             <td className="num">{fmtWattPlain(result.watt)}</td>
+            <td />
             <td />
             <td />
             {fixtures.map((f, i) => (

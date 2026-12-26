@@ -1,6 +1,14 @@
 import { useEffect } from 'react';
 import { useStore } from '../store';
-import { PASSWORD_MISSING, joinCloudChannel, loadCloudProject, saveCloudProject } from './cloud';
+import { stashProject } from './backup';
+import {
+  PASSWORD_MISSING,
+  joinCloudChannel,
+  loadCloudProject,
+  saveCloudProject,
+  type CloudChannel,
+} from './cloud';
+import { createCloudSync } from './cloudSync';
 
 /** Projekt-ID aus dem URL-Hash (#p=<uuid>). */
 export function readCloudId(): string | null {
@@ -30,56 +38,48 @@ export function useCloudSync() {
 
   useEffect(() => {
     if (!cloudId) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let channel: ReturnType<typeof joinCloudChannel> | undefined;
-    // Zuletzt abgeglichene Projektreferenz – verhindert Rückkopplung bei Remote-Updates.
-    let synced = useStore.getState().project;
-    const status = (s: Parameters<ReturnType<typeof useStore.getState>['setCloudStatus']>[0], e?: string) =>
-      alive && useStore.getState().setCloudStatus(s, e);
-    const fail = (e: unknown) => {
-      const m = msg(e);
-      status('error', m);
-      // Passwort fehlt oder ist falsch → Projekt-Browser mit Passwortabfrage öffnen.
-      if (m === PASSWORD_MISSING || m === 'Falsches Passwort') useStore.getState().setBrowserOpen(true);
-    };
+    const store = useStore.getState;
+    const initial = store().cloudBase?.id === cloudId ? store().cloudBase : null;
+    // Ohne bekannten Online-Stand ersetzt das Laden das aktuelle Projekt.
+    if (!initial) stashProject(store().project);
 
-    status('loading');
-    loadCloudProject(cloudId)
-      .then((p) => {
-        if (!alive) return;
-        synced = p;
-        useStore.getState().applyRemoteProject(p);
-        channel = joinCloudChannel(cloudId, (remote) => {
-          synced = remote;
-          useStore.getState().applyRemoteProject(remote);
-          status('synced');
-        });
-        status('synced');
-      })
-      .catch(fail);
+    let channel: CloudChannel | undefined;
+    const sync = createCloudSync(
+      {
+        load: () => loadCloudProject(cloudId),
+        save: (project, version) => saveCloudProject(cloudId, project, version),
+        notify: () => channel?.notify(),
+        getProject: () => store().project,
+        commit: (base, project) => store().commitCloud({ id: cloudId, ...base }, project),
+        onStatus: (status, e) => {
+          store().setCloudStatus(status, e === undefined ? undefined : msg(e));
+          // Passwort fehlt oder ist falsch → Projekt-Browser mit Passwortabfrage öffnen.
+          if (e && (msg(e) === PASSWORD_MISSING || msg(e) === 'Falsches Passwort')) store().setBrowserOpen(true);
+        },
+      },
+      initial,
+    );
+    void sync.start();
+    try {
+      channel = joinCloudChannel(cloudId, sync.wake);
+    } catch {
+      /* nicht konfiguriert – die Meldung kommt vom Laden */
+    }
 
     const unsub = useStore.subscribe((state, prev) => {
-      if (!channel || state.project === prev.project || state.project === synced) return;
-      status('saving');
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const project = useStore.getState().project;
-        synced = project;
-        channel?.push(project);
-        try {
-          await saveCloudProject(cloudId, project);
-          status('synced');
-        } catch (e) {
-          fail(e);
-        }
-      }, 350);
+      // Sofort beenden, solange der Store noch das alte Projekt hält.
+      if (state.cloudId !== cloudId) void sync.close(true);
+      else if (state.project !== prev.project) sync.changed();
     });
+    const wake = () => document.visibilityState === 'visible' && sync.wake();
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', wake);
 
     return () => {
-      alive = false;
-      clearTimeout(timer);
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', wake);
       unsub();
+      void sync.close(false);
       channel?.close();
     };
   }, [cloudId, cloudNonce]);

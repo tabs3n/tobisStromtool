@@ -2,19 +2,18 @@ import { useMemo, useState } from 'react';
 import { DIRECT, useStore } from '../store';
 import { PHASES, type PhaseId } from '../types';
 import {
-  calcDistributor,
-  calcOutlet,
-  fixtureIndex,
   fmtWattPlain,
   nameOfOutlet,
   qtyOf,
   statusColor,
+  type ProjectResult,
 } from '../lib/calc';
 import { allTemplates, CONNECTORS, connectorById, directOutletName } from '../lib/defaults';
 import { findDistributor } from '../lib/tree';
+import { CableFields, DropBadge } from './CableFields';
 import { MenuButton, Modal, NumInput, TextInput } from './ui';
 
-export function OutletModal() {
+export function OutletModal({ result }: { result: ProjectResult }) {
   const sel = useStore((s) => s.selectedOutlet);
   const project = useStore((s) => s.project);
   const close = useStore((s) => s.selectOutlet);
@@ -39,9 +38,9 @@ export function OutletModal() {
   if (!sel || !found) return null;
   const { dist, box, outlet } = found;
 
-  const fx = fixtureIndex(project);
   const isDirect = !box;
-  const res = calcOutlet(outlet, fx, project, outlet.child ? calcDistributor(outlet.child, fx, project) : undefined);
+  const dr = result.distributors.get(dist.id)!;
+  const res = (box ? dr.boxes.get(box.id)!.outlets : dr.direct).get(outlet.id)!;
   const templateItems = allTemplates(project).map((tpl) => ({
     label: tpl.name,
     onClick: () => attachChild(dist.id, outlet.id, tpl.id),
@@ -94,6 +93,7 @@ export function OutletModal() {
           <b
             style={{
               fontVariantNumeric: 'tabular-nums',
+              whiteSpace: 'nowrap',
               color: res.status === 'over' ? 'var(--danger)' : res.status === 'warn' ? 'var(--warn)' : undefined,
             }}
           >
@@ -177,6 +177,14 @@ export function OutletModal() {
           <TextInput value={outlet.note ?? ''} onChange={(v) => patch({ note: v || undefined })} style={{ width: '100%' }} />
         </label>
       </div>
+
+      {!outlet.child && (
+        <div className="box-cable modal-cable">
+          <span>Leitung zum Verbraucher</span>
+          <CableFields value={outlet.cable} onChange={(cable) => patch({ cable })} />
+          {res.watt > 0 && <DropBadge cable={res.cable} totalPct={res.totalDropPct} />}
+        </div>
+      )}
 
       {outlet.child ? (
         <div className="empty-state" style={{ textAlign: 'left' }}>

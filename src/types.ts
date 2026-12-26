@@ -41,6 +41,8 @@ export interface Outlet {
   /** Selbst gesetzte Obergrenze in Watt (weich, z. B. 2000 W). */
   maxWatt: number;
   loads: OutletLoad[];
+  /** Leitung vom Abgang zum Verbraucher. Hängt ein Unterverteiler dran, gilt dessen `cable`. */
+  cable?: CableSpec;
   note?: string;
   enabled: boolean;
 }
@@ -56,8 +58,10 @@ export interface PlugBox {
   /** z. B. "FS1" */
   name: string;
   outlets: Outlet[];
-  /** Optionale Zuleitung für die Spannungsfallberechnung. */
+  /** Zuleitung vom Verteiler: normale Leitung oder Lastkabel (ein Kreis je Abgang). */
   cable?: CableSpec;
+  /** Vorsicherung der Zuleitung im Verteiler (A); bei Lastkabeln zählen die Abgangssicherungen. */
+  feedAmps?: number;
   note?: string;
 }
 
@@ -72,6 +76,8 @@ export interface Distributor {
   /** Absicherung je Netzphase in Ampere. 0 = keine Grenze. */
   maxAmpsPerPhase: number;
   /** Direkte Ausgänge (CEE, Schuko, …) – zusätzlich oder statt Plugboxen. */
+  /** Zuleitung ab Einspeisung bzw. ab dem Abgang des Elternverteilers. */
+  cable?: CableSpec;
   outlets: Outlet[];
   plugboxes: PlugBox[];
   note?: string;
@@ -103,9 +109,12 @@ export interface CableType {
   /** z. B. "H07RN-F 5G6" */
   name: string;
   crossSectionMm2: number;
+  /** Adern; 1 = Satz Einzeladern (Powerlock). */
   cores: number;
-  /** Zulässige Dauerstrombelastbarkeit, informativ. */
+  /** Dauerstrombelastbarkeit je Ader. Bei Lastkabeln ohne Minderung für Häufung, die rechnet das Tool. */
   maxAmps: number;
+  /** Lastkabel: Anzahl eigenständiger Wechselstromkreise (z. B. 6 bei 18G2,5). */
+  circuits?: number;
 }
 
 export interface Project {
@@ -126,6 +135,10 @@ export interface Project {
   defaultBreakerAmps: number;
   /** Warngrenze Spannungsfall in %. */
   maxVoltageDropPct: number;
+  /** Vorwarnung ab dieser Auslastung einer Absicherung in %. */
+  warnPct: number;
+  /** Angenommener Anteil 3. Oberschwingung in % (Schaltnetzteile), addiert sich im Neutralleiter. */
+  thirdHarmonicPct: number;
   fixtures: FixtureType[];
   cableTypes: CableType[];
   distributors: Distributor[];

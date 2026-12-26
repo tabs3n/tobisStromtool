@@ -69,7 +69,15 @@ export function normalizeProject(candidate: Project): Project {
     cosPhi: positive('cosPhi'),
     outletsPerBox: positive('outletsPerBox'),
     fixtures: candidate.fixtures ?? base.fixtures,
-    cableTypes: candidate.cableTypes ?? base.cableTypes,
+    // Projekte von vor den Lastkabeln bekommen die neuen Standardkabel dazu.
+    cableTypes: candidate.cableTypes
+      ? [
+          ...(candidate.warnPct === undefined
+            ? base.cableTypes.filter((c) => !candidate.cableTypes.some((x) => x.id === c.id))
+            : []),
+          ...candidate.cableTypes,
+        ]
+      : base.cableTypes,
     templates: candidate.templates ?? [],
     distributors: (candidate.distributors ?? []).map(normalizeDistributor),
   };

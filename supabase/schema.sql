@@ -14,6 +14,9 @@ create table if not exists public.projects (
   updated_at timestamptz not null default now()
 );
 
+-- Zählt bei jedem Speichern hoch; verhindert, dass ein alter Stand einen neueren überschreibt.
+alter table public.projects add column if not exists version int not null default 1;
+
 create table if not exists public.app_config (
   id      int primary key default 1 check (id = 1),
   pw_hash text not null
@@ -26,6 +29,8 @@ alter table public.app_config enable row level security;
 drop function if exists public.create_project(jsonb);
 drop function if exists public.get_project(uuid);
 drop function if exists public.save_project(uuid, jsonb);
+-- Alte Version ohne Versionsprüfung entfernen.
+drop function if exists public.save_project(text, uuid, jsonb);
 
 -- Nur im SQL-Editor aufrufbar (nicht für anon).
 create or replace function public.set_team_password(p_pass text)
@@ -73,14 +78,23 @@ create or replace function public.get_project(p_pass text, p_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
 begin
   perform assert_team_password(p_pass);
-  return (select data from projects where id = p_id);
+  return (select jsonb_build_object('version', p.version, 'data', p.data) from projects p where p.id = p_id);
 end $$;
 
-create or replace function public.save_project(p_pass text, p_id uuid, p_data jsonb)
-returns void language plpgsql security definer set search_path = public as $$
+-- Speichert nur, wenn online noch p_version liegt. Ergebnis: neue Version,
+-- oder null, wenn inzwischen jemand anderes gespeichert hat.
+create or replace function public.save_project(p_pass text, p_id uuid, p_data jsonb, p_version int)
+returns int language plpgsql security definer set search_path = public as $$
+declare new_version int;
 begin
   perform assert_team_password(p_pass);
-  update projects set data = p_data, updated_at = now() where id = p_id;
+  update projects p set data = p_data, updated_at = now(), version = p.version + 1
+    where p.id = p_id and p.version = p_version
+    returning p.version into new_version;
+  if new_version is null and not exists (select 1 from projects p where p.id = p_id) then
+    raise exception 'Projekt nicht gefunden – es wurde online gelöscht.';
+  end if;
+  return new_version;
 end $$;
 
 create or replace function public.delete_project(p_pass text, p_id uuid)
@@ -94,5 +108,7 @@ grant execute on function public.check_password(text)                to anon, au
 grant execute on function public.list_projects(text)                  to anon, authenticated;
 grant execute on function public.create_project(text, jsonb)          to anon, authenticated;
 grant execute on function public.get_project(text, uuid)              to anon, authenticated;
-grant execute on function public.save_project(text, uuid, jsonb)      to anon, authenticated;
+grant execute on function public.save_project(text, uuid, jsonb, int) to anon, authenticated;
 grant execute on function public.delete_project(text, uuid)           to anon, authenticated;
+
+notify pgrst, 'reload schema';

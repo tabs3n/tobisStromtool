@@ -3,13 +3,15 @@ import { useStore } from '../store';
 import { cloudConfigured, createCloudProject, getPassword } from '../lib/cloud';
 import { setCloudHash } from '../lib/useCloudSync';
 import { fmtW, type ProjectResult } from '../lib/calc';
-import { pickProjectFile, saveProjectFile } from '../lib/projectFile';
+import { listBackups, stashProject } from '../lib/backup';
+import { normalizeProject, pickProjectFile, saveProjectFile } from '../lib/projectFile';
 import { MenuButton, TextInput } from './ui';
 
 const CLOUD_LABEL = {
   idle: 'Online',
   loading: 'Lade …',
   saving: 'Speichert …',
+  offline: 'Offline – wird nachgeholt',
   synced: 'Online ✓',
   error: 'Sync-Fehler',
 } as const;
@@ -23,6 +25,7 @@ export function TopBar({ result }: { result: ProjectResult }) {
   const cloudId = useStore((s) => s.cloudId);
   const cloudStatus = useStore((s) => s.cloudStatus);
   const cloudError = useStore((s) => s.cloudError);
+  const commitCloud = useStore((s) => s.commitCloud);
   const setBrowserOpen = useStore((s) => s.setBrowserOpen);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -41,6 +44,13 @@ export function TopBar({ result }: { result: ProjectResult }) {
     }
   }
 
+  /** Aktuelles Projekt sichern, vom Online-Projekt trennen, dann ersetzen. */
+  function replaceWith(replace: () => void) {
+    stashProject(project);
+    setCloudHash(null);
+    replace();
+  }
+
   async function share() {
     try {
       let id = cloudId;
@@ -54,7 +64,8 @@ export function TopBar({ result }: { result: ProjectResult }) {
           return;
         }
         setSharing(true);
-        id =await createCloudProject(project);
+        id = await createCloudProject(project);
+        commitCloud({ id, version: 1, project });
         setCloudHash(id);
       }
       const link = `${window.location.origin}${window.location.pathname}#p=${id}`;
@@ -117,7 +128,7 @@ export function TopBar({ result }: { result: ProjectResult }) {
 
       {cloudId && (
         <span
-          className={`badge ${cloudStatus === 'error' ? 'error' : ''}`}
+          className={`badge ${cloudStatus === 'error' ? 'error' : cloudStatus === 'offline' ? 'warn' : ''}`}
           title={cloudError ?? 'Online-Projekt – Änderungen werden live mit allen Bearbeitern abgeglichen'}
         >
           {CLOUD_LABEL[cloudStatus]}
@@ -140,23 +151,25 @@ export function TopBar({ result }: { result: ProjectResult }) {
           {
             label: 'Neues Projekt',
             onClick: () => {
-              if (!confirm('Neues Projekt anlegen? Nicht gespeicherte Änderungen gehen verloren.')) return;
-              setCloudHash(null);
-              newProject();
+              if (!confirm('Neues Projekt anlegen?')) return;
+              replaceWith(newProject);
             },
           },
           {
             label: 'Datei öffnen …',
             onClick: () =>
               pickProjectFile(
-                (p) => {
-                  setCloudHash(null);
-                  replaceProject(p);
-                },
+                (p) => replaceWith(() => replaceProject(p)),
                 (msg) => alert(`Datei konnte nicht geladen werden:\n${msg}`),
               ),
           },
           { label: 'Als Datei speichern', onClick: () => saveProjectFile(project) },
+          ...listBackups().map((b, i) => ({
+            label: `Zurückholen: ${b.project.name || 'Ohne Namen'}`,
+            hint: `ersetzt am ${new Date(b.savedAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}`,
+            separator: i === 0,
+            onClick: () => replaceWith(() => replaceProject(normalizeProject(b.project))),
+          })),
           ...(cloudId ? [{ label: 'Offline weiterarbeiten', onClick: () => setCloudHash(null) }] : []),
         ]}
       />

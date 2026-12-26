@@ -24,6 +24,7 @@ const TABS: { id: Tab; label: string }[] = [
 export default function App() {
   useCloudSync();
   const project = useStore((s) => s.project);
+  const loading = useStore((s) => s.cloudStatus === 'loading');
   const [tab, setTab] = useState<Tab>('plan');
   const result = useMemo(() => calcProject(project), [project]);
 
@@ -41,14 +42,15 @@ export default function App() {
           </button>
         ))}
       </nav>
-      <main className="content">
+      {/* Solange das Online-Projekt lädt, gingen Eingaben verloren. */}
+      <main className="content" inert={loading}>
         {tab === 'plan' && <PlanView result={result} />}
         {tab === 'matrix' && <MatrixView result={result} />}
         {tab === 'fixtures' && <FixtureLibrary result={result} />}
         {tab === 'cables' && <CableLibrary />}
         {tab === 'settings' && <SettingsView />}
       </main>
-      <OutletModal />
+      <OutletModal result={result} />
       <ProjectBrowser />
       {(tab === 'plan' || tab === 'matrix') && <IssueDock issues={result.issues} />}
     </div>

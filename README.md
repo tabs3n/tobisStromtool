@@ -26,7 +26,7 @@ prüft Rechenkern, Verteiler-Logik und Vorlagen.
 | Ebene | Bedeutung |
 | --- | --- |
 | **Verteiler** | z. B. `Avo1`, Modell frei benennbar. Zuleitung aus der Liste (CEE 16/32/63/125 A, Powerlock 200/400 A) oder eigener Wert; Absicherung je Netzphase und Watt-Budget bleiben einzeln editierbar. |
-| **Plugbox** | z. B. `FS1`. Anzahl der Abgänge frei einstellbar (1–48, Standard 6) – ein 16-A-Verteiler bekommt so einfach 3. Optional eine Zuleitung für den Spannungsfall. |
+| **Plugbox** | z. B. `FS1`. Anzahl der Abgänge frei einstellbar (1–48, Standard 6) – ein 16-A-Verteiler bekommt so einfach 3. Zuleitung als normale Leitung (mit Vorsicherung) oder als Lastkabel mit eigenem Kreis je Abgang. |
 | **Abgang** | heißt automatisch `FS1_1` … `FS1_6`, hat Netzphase (L1/L2/L3), Absicherung (16 A) und ein eigenes Ziel-Maximum (2 kW). |
 | **Verbraucher** | Bibliothek mit Name, Watt/Stück, Farbe und optional eigenem cos φ. |
 
@@ -62,21 +62,34 @@ sie lässt sich pro Abgang überschreiben (Klick auf das Phasen-Badge).
 ## Rechenwege
 
 - Strom: `I = P / (U · cos φ)`, cos φ projektweit (Standard 0,95) oder je Verbrauchertyp.
-- Spannungsfall wird aus Wirkstrom `Ia = P / U` und Blindstrom `Ib = √(I² − Ia²)` je Phase gerechnet, mit
+- Kabel lassen sich an jeder Verbindung angeben: Einspeisung → Verteiler, Abgang → Unterverteiler,
+  Verteiler → Plugbox, Abgang → Verbraucher. Angezeigt wird immer der **Spannungsfall ab Einspeisung**, also die
+  Summe aller Leitungen davor. Verbindungen ohne Kabel zählen als 0.
+- Je Leitung wird aus Wirkstrom `Ia = P / U` und Blindstrom `Ib = √(I² − Ia²)` je Phase gerechnet, mit
   `R = L / (κ · A)`, bezogen auf `U` (L–N):
   - Drehstrom (≥ 4 Adern): Außenleiter plus Rückstrom im Neutralleiter,
-    `ΔU = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|)` für jede Phase, die ungünstigste zählt.
+    `ΔU_p = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|)` für jede Phase.
     Symmetrisch belastet ist das `R · Ia`, bei nur einer belasteten Phase das Doppelte.
   - Einzeladern (Powerlock, „1 Ader“) gelten als Satz und rechnen wie Drehstrom.
-  - Wechselstrom (2 oder 3 Adern): `ΔU = 2 · R · ΣIa` – die ganze Box liegt auf einer Phase.
-  - Nicht enthalten: Leitungsinduktivität und Oberschwingungen im Neutralleiter.
+  - Wechselstrom (2 oder 3 Adern, einphasiger Abgang): `ΔU = 2 · R · ΣIa`.
+  - Lastkabel (Spalte „Kreise“ in der Kabelbibliothek): jeder Abgang hat sein eigenes Adernpaar, `ΔU = 2 · R · Ia`.
+    Die Belastbarkeit je Ader wird nach Zahl der belasteten Kreise gemindert (Faktoren für vieladrige Leitungen,
+    DIN VDE 0298-4). 18G2,5 mit sechs belasteten Kreisen: 21 A · 0,5 = 10,5 A je Kreis. Geprüft wird der geplante
+    Strom; dass ein 16-A-Automat darüber liegt, wird nicht gemeldet.
+  - Nicht enthalten: Leitungsinduktivität und der Spannungsfall durch Oberschwingungen.
+- Neutralleiter: geometrische Summe der Phasenströme plus 3. Oberschwingung, die sich addiert:
+  `I_N = √(I_geo² + (h · (I1 + I2 + I3))²)`. `h` ist eine Annahme (Einstellungen, Standard 15 %).
+- Die Ampere-Werte der Kabelbibliothek sind Richtwerte, maßgeblich ist das Datenblatt. Das Tool ersetzt keine
+  Prüfung durch eine Elektrofachkraft (Kurzschlussstrom, Abschaltbedingung und Selektivität rechnet es nicht).
 - κ = 56 m/(Ω·mm²) für Kupfer bei 20 °C; betriebswarm ist 48 der konservativere Wert
   (in den Einstellungen änderbar).
 
 Warnungen und Fehler sitzen als Pille unten rechts und klappen als Overlay auf – bewusst außerhalb
 des Layoutflusses, damit beim Tippen nichts verspringt. Geprüft werden: überschrittene Absicherung,
-überschrittenes Ziel-Maximum, Verteilerbudget, Phasenabsicherung, Schieflast > 25 %, Spannungsfall
-über Grenzwert und Kabel über Strombelastbarkeit.
+überschrittenes Ziel-Maximum, Vorwarnung ab 80 % (einstellbar), Verteilerbudget, Phasenabsicherung,
+Schieflast > 25 %, Neutralleiterstrom, Spannungsfall ab Einspeisung, Kabel über Strombelastbarkeit, Absicherung
+größer als das Kabel verträgt, fehlende Vorsicherung, zu wenige Kreise im Lastkabel und Drehstrom an 3-adrigen
+Leitungen.
 
 ## Speichern
 
@@ -88,9 +101,14 @@ Das Projekt liegt automatisch im `localStorage` des Browsers. **Speichern** legt
 **Projekte** öffnet den Projekt-Browser: alle online gespeicherten Projekte mit Name, Location, Datum
 und letzter Änderung – öffnen, löschen oder das aktuelle Projekt online speichern. **Online teilen**
 kopiert zusätzlich den Link (`…/#p=<uuid>`) des geöffneten Projekts. Wer ein Projekt geöffnet hat,
-bearbeitet es live mit den anderen: Änderungen gehen per Broadcast-Kanal sofort an alle, zusätzlich
-wird der Stand (entprellt) in der Datenbank gespeichert. **Offline** trennt die Verbindung und behält
-eine lokale Kopie.
+bearbeitet es live mit den anderen. **Offline** trennt die Verbindung und behält eine lokale Kopie.
+
+- Jeder Stand hat eine Versionsnummer. Gespeichert wird nur auf den Stand, den man kennt; hat inzwischen jemand
+  anderes gespeichert, werden beide Stände zusammengeführt. Nur wenn zwei dieselbe Stelle ändern, gilt die
+  zuletzt gespeicherte Eingabe.
+- Ohne Netz geht es weiter, auch über ein Neuladen hinweg. Die Änderungen werden nachgeholt.
+- Ersetzt ein anderes Projekt das aktuelle, liegt das alte unter **Datei → Zurückholen** (die letzten drei,
+  nur in diesem Browser).
 
 Zugang: ein gemeinsames **Team-Passwort**, das beim ersten Mal abgefragt und nur im Browser gemerkt
 wird. Ohne Passwort liefert die Datenbank nichts – auch nicht über einen Link.
@@ -103,10 +121,12 @@ Einrichtung (einmalig):
 4. `.env.example` nach `.env.local` kopieren und URL + Publishable/anon key (Project Settings → API) eintragen.
 5. `npm run dev` neu starten. Beim Deployen dieselben zwei Variablen als Build-Env setzen.
 
+**Nach einem Update** `supabase/schema.sql` erneut ausführen (darf wiederholt werden, Projekte und Passwort
+bleiben). Meldet die App „Datenbank ist nicht aktuell“, fehlt genau das.
+
 Hinweise: Die Tabellen sind per RLS gesperrt, Zugriff nur über Funktionen, die das Passwort prüfen
-(gespeichert als bcrypt-Hash). Es gibt kein Rate-Limit – ein starkes Passwort wählen. Abgeglichen wird
-immer das ganze Projekt (letzter Schreiber gewinnt); gleichzeitiges Bearbeiten *derselben* Stelle
-überschreibt sich also.
+(gespeichert als bcrypt-Hash). Es gibt kein Rate-Limit – ein starkes Passwort wählen. Der
+Live-Kanal ist nicht passwortgeschützt und überträgt deshalb nur „es gibt etwas Neues“, nie Projektdaten.
 
 ## PDF
 
@@ -140,6 +160,8 @@ src/
   store.ts              Zustand-Store (zustand + immer, localStorage-Persistenz)
   lib/calc.ts           Leistung, Strom, Phasenbilanz, Spannungsfall, Hinweise
   lib/defaults.ts       Startprojekt, Verbraucher- und Kabelbibliothek, Verteiler-Vorlagen
+  lib/cloudSync.ts      Online-Abgleich (Versionen, Konflikte, offline)
+  lib/merge.ts          Zusammenführen zweier Projektstände
   lib/pdf.ts            PDF-Export
   lib/pdfFonts.ts       Eingebettete PDF-Schrift (Liberation Sans, SIL OFL)
   lib/projectFile.ts    Speichern / Öffnen der Projektdatei

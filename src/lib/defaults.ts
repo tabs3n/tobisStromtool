@@ -269,7 +269,14 @@ export function budgetFromAmps(
   return Math.round(((threePhase ? 3 : 1) * p.voltage * amps * p.cosPhi) / 100) * 100;
 }
 
+/**
+ * Belastbarkeiten sind Richtwerte für frei verlegte Leitungen bei 30 °C, im Zweifel gilt das Datenblatt.
+ * Lastkabel stehen mit dem Wert je Ader ohne Häufung drin; die Minderung rechnet calc.ts.
+ */
 export const DEFAULT_CABLE_TYPES: CableType[] = [
+  { id: 'cbl_lk18', name: 'Lastkabel 18G2,5', crossSectionMm2: 2.5, cores: 18, maxAmps: 21, circuits: 6 },
+  { id: 'cbl_3g15', name: 'H07RN-F 3G1,5', crossSectionMm2: 1.5, cores: 3, maxAmps: 16 },
+  { id: 'cbl_3g25', name: 'H07RN-F 3G2,5', crossSectionMm2: 2.5, cores: 3, maxAmps: 20 },
   { id: 'cbl_25', name: 'H07RN-F 5G2,5', crossSectionMm2: 2.5, cores: 5, maxAmps: 20 },
   { id: 'cbl_4', name: 'H07RN-F 5G4', crossSectionMm2: 4, cores: 5, maxAmps: 27 },
   { id: 'cbl_6', name: 'H07RN-F 5G6', crossSectionMm2: 6, cores: 5, maxAmps: 35 },
@@ -307,6 +314,8 @@ export function createEmptyProject(): Project {
     defaultOutletMaxWatt: 2000,
     defaultBreakerAmps: 16,
     maxVoltageDropPct: 3,
+    warnPct: 80,
+    thirdHarmonicPct: 15,
     fixtures: DEFAULT_FIXTURES.map((f) => ({ ...f })),
     cableTypes: DEFAULT_CABLE_TYPES.map((c) => ({ ...c })),
     distributors: [],
