@@ -58,9 +58,16 @@ function normalizeDistributor(d: Distributor): Distributor {
 /** Füllt fehlende Felder (ältere Projekte) mit Standardwerten auf. */
 export function normalizeProject(candidate: Project): Project {
   const base = createEmptyProject();
+  // Frühere Versionen konnten hier beim Leeren eines Feldes 0 speichern.
+  const positive = (key: 'voltage' | 'conductivity' | 'cosPhi' | 'outletsPerBox') =>
+    candidate[key] > 0 ? candidate[key] : base[key];
   return {
     ...base,
     ...candidate,
+    voltage: positive('voltage'),
+    conductivity: positive('conductivity'),
+    cosPhi: positive('cosPhi'),
+    outletsPerBox: positive('outletsPerBox'),
     fixtures: candidate.fixtures ?? base.fixtures,
     cableTypes: candidate.cableTypes ?? base.cableTypes,
     templates: candidate.templates ?? [],

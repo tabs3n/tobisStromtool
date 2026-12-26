@@ -53,8 +53,10 @@ export interface OutletResult {
   phaseWatt: PhaseTotals;
   /** Auslastung bezogen auf den weichen Max-Wert. */
   pctOfMax: number;
-  /** Auslastung bezogen auf die Absicherung. */
+  /** Auslastung der Absicherung in %, gerechnet mit dem Strom (berücksichtigt eigene cos φ). */
   pctOfBreaker: number;
+  /** Lage des Ziel-Maximums auf derselben Skala wie pctOfBreaker; null = kein Ziel-Maximum. */
+  targetPct: number | null;
   status: LoadStatus;
   fixtureCount: number;
 }
@@ -110,14 +112,19 @@ export function calcOutlet(
   }
   const breakerWatt = outletBreakerWatt(outlet, project);
   const pctOfMax = outlet.maxWatt > 0 ? (watt / outlet.maxWatt) * 100 : 0;
-  const pctOfBreaker = breakerWatt > 0 ? (watt / breakerWatt) * 100 : 0;
+  const pctOfBreaker = outlet.breakerAmps > 0 ? (amps / outlet.breakerAmps) * 100 : amps > 0 ? 100 : 0;
+  let targetPct: number | null = null;
+  if (outlet.maxWatt > 0) {
+    if (watt > 0) targetPct = (pctOfBreaker * outlet.maxWatt) / watt;
+    else if (breakerWatt > 0) targetPct = (outlet.maxWatt / breakerWatt) * 100;
+  }
 
   let status: LoadStatus = 'ok';
   if (watt === 0) status = 'empty';
   else if (amps > outlet.breakerAmps + 1e-9) status = 'over';
   else if (outlet.maxWatt > 0 && watt > outlet.maxWatt + 1e-9) status = 'warn';
 
-  return { watt, amps, phaseAmps, phaseWatt, pctOfMax, pctOfBreaker, status, fixtureCount };
+  return { watt, amps, phaseAmps, phaseWatt, pctOfMax, pctOfBreaker, targetPct, status, fixtureCount };
 }
 
 export interface BoxResult {
@@ -163,7 +170,7 @@ export function calcBox(box: PlugBox, fx: Map<string, FixtureType>, project: Pro
     fixtureCount,
     outlets,
     imbalancePct,
-    drop: calcVoltageDrop(box, project, maxPhaseAmps),
+    drop: calcVoltageDrop(box, project, amps, wattPerPhase),
   };
 }
 
@@ -252,7 +259,9 @@ export function calcDistributor(
 export interface VoltageDropResult {
   cable: CableType;
   lengthM: number;
+  /** Strom im höchstbelasteten Außenleiter. */
   amps: number;
+  /** Spannungsfall L–N der ungünstigsten Phase in Volt. */
   dropV: number;
   dropPct: number;
   /** Spannung am Ende der Leitung (L–N). */
@@ -263,42 +272,73 @@ export interface VoltageDropResult {
   ampacityExceeded: boolean;
 }
 
+/** Drehstromzuleitung: ab 4 Adern oder als Satz Einzeladern (Powerlock, "1 Ader"). */
+export function isThreePhaseCable(cable: Pick<CableType, 'cores'>): boolean {
+  return cable.cores >= 4 || cable.cores === 1;
+}
+
 /**
- * Spannungsfall der Zuleitung.
- * Drehstrom (≥ 4 Adern): ΔU = √3 · L · I · cos φ / (κ · A)  — bezogen auf U_LL = √3 · U
- * Wechselstrom (≤ 3 Adern): ΔU = 2 · L · I · cos φ / (κ · A) — bezogen auf U_LN
- * Gerechnet wird mit dem Strom der höchstbelasteten Phase (ungünstigster Fall).
+ * Spannungsfall der Zuleitung, bezogen auf U_LN.
+ *
+ * Mit Ia = P / U (Wirkstrom) und Ib = √(I² − Ia²) (Blindstrom) je Phase und R = L / (κ · A):
+ * - Wechselstrom (2/3 Adern): ΔU = 2 · R · ΣIa. Alle Abgänge hängen an derselben Phase.
+ * - Drehstrom: Außenleiter plus Rückweg über den Neutralleiter, für jede Phase p mit den anderen q, r:
+ *   ΔU_p = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|); die ungünstigste Phase zählt.
+ *   Symmetrisch belastet ergibt das R · Ia, bei nur einer belasteten Phase 2 · R · Ia.
+ *
+ * Der Betrag im Blindanteil ist die ungünstige Annahme, weil induktiv/kapazitiv nicht bekannt ist.
+ * Leitungsinduktivität und Oberschwingungen im Neutralleiter sind nicht berücksichtigt.
  */
 export function calcVoltageDrop(
-  box: PlugBox,
+  box: Pick<PlugBox, 'cable'>,
   project: Project,
-  ampsOnWorstPhase: number,
+  amps: PhaseTotals,
+  wattPerPhase: PhaseTotals,
 ): VoltageDropResult | null {
   if (!box.cable || box.cable.lengthM <= 0) return null;
   const cable = project.cableTypes.find((c) => c.id === box.cable!.cableTypeId);
   if (!cable || cable.crossSectionMm2 <= 0) return null;
 
+  const U = project.voltage;
   const L = box.cable.lengthM;
-  const I = ampsOnWorstPhase;
-  const cosPhi = project.cosPhi;
-  const kappa = project.conductivity;
-  const threePhase = cable.cores >= 4;
+  const R = L / (project.conductivity * cable.crossSectionMm2);
+  const threePhase = isThreePhaseCable(cable);
 
-  const factor = threePhase ? Math.sqrt(3) : 2;
-  const dropV = (factor * L * I * cosPhi) / (kappa * cable.crossSectionMm2);
-  const reference = threePhase ? project.voltage * Math.sqrt(3) : project.voltage;
-  const dropPct = reference > 0 ? (dropV / reference) * 100 : 0;
+  const active = PHASES.map((p) => (U > 0 ? wattPerPhase[p] / U : 0));
+  const reactive = PHASES.map((p, i) => Math.sqrt(Math.max(0, amps[p] ** 2 - active[i] ** 2)));
+
+  let dropV: number;
+  let conductorAmps: number;
+  if (threePhase) {
+    dropV = Math.max(
+      ...[0, 1, 2].map((p) => {
+        const q = (p + 1) % 3;
+        const r = (p + 2) % 3;
+        return (
+          R *
+          (2 * active[p] -
+            (active[q] + active[r]) / 2 +
+            (Math.sqrt(3) / 2) * Math.abs(reactive[q] - reactive[r]))
+        );
+      }),
+    );
+    conductorAmps = Math.max(...PHASES.map((p) => amps[p]));
+  } else {
+    dropV = 2 * R * active.reduce((a, b) => a + b, 0);
+    conductorAmps = PHASES.reduce((a, p) => a + amps[p], 0);
+  }
+  const dropPct = U > 0 ? (dropV / U) * 100 : 0;
 
   return {
     cable,
     lengthM: L,
-    amps: I,
+    amps: conductorAmps,
     dropV,
     dropPct,
-    voltageAtEnd: project.voltage * (1 - dropPct / 100),
+    voltageAtEnd: U - dropV,
     threePhase,
     ok: dropPct <= project.maxVoltageDropPct,
-    ampacityExceeded: cable.maxAmps > 0 && I > cable.maxAmps,
+    ampacityExceeded: cable.maxAmps > 0 && conductorAmps > cable.maxAmps,
   };
 }
 

@@ -8,6 +8,8 @@ interface NumInputProps {
   step?: number;
   /** 0 wird als leeres Feld dargestellt. */
   blankZero?: boolean;
+  /** Erst bei Enter oder Verlassen des Feldes übernehmen – für Werte, deren Zwischenstände schaden. */
+  commitOnBlur?: boolean;
   className?: string;
   placeholder?: string;
   title?: string;
@@ -23,6 +25,7 @@ export function NumInput({
   max,
   step,
   blankZero,
+  commitOnBlur,
   className,
   placeholder,
   title,
@@ -39,9 +42,10 @@ export function NumInput({
   }, [value, blankZero]);
 
   const commit = (raw: string) => {
-    setText(raw);
     if (raw.trim() === '') {
-      onChange(0);
+      // Leer heißt nur dort 0, wo 0 „ohne“ bedeutet. Sonst gilt der alte Wert weiter
+      // (Spannung oder cos φ = 0 würde alle Ströme und damit jede Warnung auf 0 setzen).
+      if (blankZero) onChange(0);
       return;
     }
     const n = Number(raw.replace(',', '.'));
@@ -68,10 +72,17 @@ export function NumInput({
         focused.current = true;
         onFocus?.(e);
       }}
-      onChange={(e) => commit(e.target.value)}
-      onBlur={() => {
+      onChange={(e) => {
+        setText(e.target.value);
+        if (!commitOnBlur) commit(e.target.value);
+      }}
+      onKeyDown={(e) => {
+        if (commitOnBlur && e.key === 'Enter') e.currentTarget.blur();
+      }}
+      onBlur={(e) => {
         focused.current = false;
         setText(format(value));
+        if (commitOnBlur && e.target.value !== format(value)) commit(e.target.value);
       }}
     />
   );

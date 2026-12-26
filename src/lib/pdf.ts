@@ -4,9 +4,10 @@ import type { FixtureType, Outlet, Project } from '../types';
 import type { OutletResult } from './calc';
 import { connectorLabel } from './defaults';
 import { PHASES } from '../types';
-import { calcProject, fmtWattPlain, nameOfOutlet, outletBreakerWatt, qtyOf } from './calc';
+import { calcProject, fmtWattPlain, nameOfOutlet, qtyOf } from './calc';
 import { flattenDistributors, ownOutlets } from './tree';
 import { safeFilename } from './projectFile';
+import { FONT, loadPdfFonts, registerPdfFonts, type PdfFonts } from './pdfFonts';
 
 type RGB = [number, number, number];
 
@@ -45,8 +46,16 @@ function loadColor(pct: number): RGB {
 
 const kW = (w: number) => `${(w / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} kW`;
 
-export function exportPlanPdf(project: Project, save = true) {
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+/** Erzeugt den Verteilerplan und lädt ihn herunter (`save = false`: nur das Dokument zurückgeben). */
+export async function exportPlanPdf(project: Project, save = true): Promise<jsPDF> {
+  const doc = buildPlanPdf(project, await loadPdfFonts());
+  if (save) doc.save(`${safeFilename(project.name)}-verteilerplan.pdf`);
+  return doc;
+}
+
+export function buildPlanPdf(project: Project, fonts: PdfFonts): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+  registerPdfFonts(doc, fonts);
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
   const M = 10;
@@ -63,9 +72,9 @@ export function exportPlanPdf(project: Project, save = true) {
 
   // ── Kennzahl-Kachel ─────────────────────────────────────────────────────
   const statCell = (x: number, top: number, label: string, value: string, color: RGB = INK) => {
-    doc.setFont('helvetica', 'normal').setFontSize(6.4).setTextColor(...SUB);
+    doc.setFont(FONT, 'normal').setFontSize(6.4).setTextColor(...SUB);
     doc.text(label.toUpperCase(), x, top);
-    doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...color);
+    doc.setFont(FONT, 'bold').setFontSize(11).setTextColor(...color);
     doc.text(value, x, top + 5.2);
   };
 
@@ -81,7 +90,7 @@ export function exportPlanPdf(project: Project, save = true) {
     limitPct?: number | null,
   ) => {
     const h = 3.4;
-    doc.setFont('helvetica', 'bold').setFontSize(7.4).setTextColor(...SUB);
+    doc.setFont(FONT, 'bold').setFontSize(7.4).setTextColor(...SUB);
     doc.text(label, x, top + 2.7);
     const bx = x + 9;
     doc.setFillColor(...TRACK);
@@ -95,12 +104,12 @@ export function exportPlanPdf(project: Project, save = true) {
       doc.setDrawColor(120, 128, 142).setLineWidth(0.35);
       doc.line(bx + (limitPct / 100) * barW, top - 0.7, bx + (limitPct / 100) * barW, top + h + 0.7);
     }
-    doc.setFont('helvetica', 'normal').setFontSize(7.4).setTextColor(...INK);
+    doc.setFont(FONT, 'normal').setFontSize(7.4).setTextColor(...INK);
     doc.text(value, bx + barW + 3, top + 2.7);
   };
 
   const pill = (x: number, top: number, text: string, color: RGB) => {
-    doc.setFont('helvetica', 'bold').setFontSize(7.4);
+    doc.setFont(FONT, 'bold').setFontSize(7.4);
     const w = doc.getTextWidth(text) + 6;
     doc.setFillColor(...mix(color, WHITE, 0.84));
     doc.roundedRect(x - w, top, w, 5.4, 2.7, 2.7, 'F');
@@ -112,9 +121,9 @@ export function exportPlanPdf(project: Project, save = true) {
   doc.setFillColor(...ACCENT);
   doc.rect(M, y, 34, 1.6, 'F');
   y += 6;
-  doc.setFont('helvetica', 'bold').setFontSize(19).setTextColor(...INK);
+  doc.setFont(FONT, 'bold').setFontSize(19).setTextColor(...INK);
   doc.text(project.name || 'Stromplanung', M, y + 2);
-  doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...SUB);
+  doc.setFont(FONT, 'normal').setFontSize(9).setTextColor(...SUB);
   const meta = [project.venue, project.date].filter(Boolean).join('   ·   ');
   if (meta) doc.text(meta, M, y + 8);
   doc.text(`${project.voltage} V · cos φ ${project.cosPhi} · κ ${project.conductivity}`, W - M, y - 1, {
@@ -145,7 +154,7 @@ export function exportPlanPdf(project: Project, save = true) {
   // ══ Legende ═════════════════════════════════════════════════════════════
   const legend = project.fixtures.filter((f) => (result.fixtureTotals.get(f.id)?.qty ?? 0) > 0);
   if (legend.length) {
-    doc.setFont('helvetica', 'normal').setFontSize(6.4).setTextColor(...SUB);
+    doc.setFont(FONT, 'normal').setFontSize(6.4).setTextColor(...SUB);
     doc.text('VERBRAUCHER', M, y);
     let lx = M;
     let ly = y + 4.5;
@@ -160,7 +169,7 @@ export function exportPlanPdf(project: Project, save = true) {
       }
       doc.setFillColor(...hexToRgb(f.color));
       doc.roundedRect(lx, ly - 3, 3.2, 3.2, 0.6, 0.6, 'F');
-      doc.setTextColor(...INK).setFont('helvetica', 'normal');
+      doc.setTextColor(...INK).setFont(FONT, 'normal');
       doc.text(text, lx + 5, ly - 0.4);
       lx += chipW;
     }
@@ -177,7 +186,7 @@ export function exportPlanPdf(project: Project, save = true) {
 
     ensure(58);
 
-    doc.setFont('helvetica', 'bold').setFontSize(13).setTextColor(...INK);
+    doc.setFont(FONT, 'bold').setFontSize(13).setTextColor(...INK);
     doc.text(dist.name, M, y + 3);
     const nameW = doc.getTextWidth(dist.name);
     const subtitle = [
@@ -187,7 +196,7 @@ export function exportPlanPdf(project: Project, save = true) {
       .filter(Boolean)
       .join('  ·  ');
     if (subtitle) {
-      doc.setFont('helvetica', 'normal').setFontSize(9.5).setTextColor(...SUB);
+      doc.setFont(FONT, 'normal').setFontSize(9.5).setTextColor(...SUB);
       doc.text(`— ${subtitle}`, M + nameW + 3, y + 3);
     }
     const worst = Math.max(dr.pctOfBudget, dr.pctOfPhaseLimit);
@@ -266,10 +275,9 @@ export function exportPlanPdf(project: Project, save = true) {
     const overRows = new Set<number>();
 
     const addOutlet = (name: string, outlet: Outlet, or: OutletResult) => {
-      const breakerWatt = outletBreakerWatt(outlet, project);
       barMeta.set(body.length, {
         pct: or.pctOfBreaker,
-        limitPct: outlet.maxWatt > 0 && breakerWatt > 0 ? (outlet.maxWatt / breakerWatt) * 100 : null,
+        limitPct: or.targetPct,
         over: or.status === 'over',
       });
       if (or.status === 'over') overRows.add(body.length);
@@ -323,7 +331,7 @@ export function exportPlanPdf(project: Project, save = true) {
       margin: { left: M, right: M },
       theme: 'grid',
       styles: {
-        font: 'helvetica',
+        font: FONT,
         fontSize: 7.4,
         cellPadding: 1.5,
         lineColor: LINE,
@@ -410,7 +418,7 @@ export function exportPlanPdf(project: Project, save = true) {
 
   if (totals.length) {
     ensure(30);
-    doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...INK);
+    doc.setFont(FONT, 'bold').setFontSize(11).setTextColor(...INK);
     doc.text('Stückliste', M, y + 3);
     y += 7;
     autoTable(doc, {
@@ -435,7 +443,7 @@ export function exportPlanPdf(project: Project, save = true) {
       margin: { left: M, right: M },
       tableWidth: 148,
       theme: 'grid',
-      styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, lineColor: LINE, lineWidth: 0.15, halign: 'right' },
+      styles: { font: FONT, fontSize: 8, cellPadding: 1.6, lineColor: LINE, lineWidth: 0.15, halign: 'right' },
       headStyles: { fillColor: [236, 239, 244], textColor: INK, fontStyle: 'bold', halign: 'center' },
       columnStyles: { 0: { halign: 'left', cellWidth: 52 } },
       didParseCell: (data: CellHookData) => {
@@ -458,14 +466,14 @@ export function exportPlanPdf(project: Project, save = true) {
   const reported = result.issues.filter((i) => i.code !== 'outlet-target');
 
   ensure(24);
-  doc.setFont('helvetica', 'bold').setFontSize(11).setTextColor(...INK);
+  doc.setFont(FONT, 'bold').setFontSize(11).setTextColor(...INK);
   doc.text('Hinweise', M, y + 3);
   y += 7;
 
   if (reported.length === 0) {
     doc.setFillColor(...mix(OK, WHITE, 0.88));
     doc.roundedRect(M, y, 110, 9, 1.6, 1.6, 'F');
-    doc.setFont('helvetica', 'bold').setFontSize(8.5).setTextColor(...OK);
+    doc.setFont(FONT, 'bold').setFontSize(8.5).setTextColor(...OK);
     doc.text('Keine Auffälligkeiten – alle Grenzwerte eingehalten.', M + 4, y + 5.8);
   } else {
     autoTable(doc, {
@@ -474,7 +482,7 @@ export function exportPlanPdf(project: Project, save = true) {
       startY: y,
       margin: { left: M, right: M },
       theme: 'grid',
-      styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, lineColor: LINE, lineWidth: 0.15 },
+      styles: { font: FONT, fontSize: 8, cellPadding: 1.6, lineColor: LINE, lineWidth: 0.15 },
       headStyles: { fillColor: [236, 239, 244], textColor: INK, fontStyle: 'bold' },
       columnStyles: { 0: { cellWidth: 20, fontStyle: 'bold' }, 1: { cellWidth: 48, fontStyle: 'bold' } },
       didParseCell: (data: CellHookData) => {
@@ -496,11 +504,10 @@ export function exportPlanPdf(project: Project, save = true) {
   for (let p = 1; p <= pages; p++) {
     doc.setPage(p);
     doc.setDrawColor(...LINE).setLineWidth(0.3).line(M, H - 9, W - M, H - 9);
-    doc.setFont('helvetica', 'normal').setFontSize(7.2).setTextColor(...SUB);
+    doc.setFont(FONT, 'normal').setFontSize(7.2).setTextColor(...SUB);
     doc.text(project.name || 'Stromplanung', M, H - 5);
     doc.text(`Seite ${p} / ${pages}`, W - M, H - 5, { align: 'right' });
   }
 
-  if (save) doc.save(`${safeFilename(project.name)}-verteilerplan.pdf`);
   return doc;
 }

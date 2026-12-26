@@ -7,7 +7,6 @@ import {
   fixtureIndex,
   fmtWattPlain,
   nameOfOutlet,
-  outletBreakerWatt,
   qtyOf,
   statusColor,
 } from '../lib/calc';
@@ -43,14 +42,13 @@ export function OutletModal() {
   const fx = fixtureIndex(project);
   const isDirect = !box;
   const res = calcOutlet(outlet, fx, project, outlet.child ? calcDistributor(outlet.child, fx, project) : undefined);
-  const breakerWatt = outletBreakerWatt(outlet, project);
   const templateItems = allTemplates(project).map((tpl) => ({
     label: tpl.name,
     onClick: () => attachChild(dist.id, outlet.id, tpl.id),
   }));
   const label = nameOfOutlet(dist, box, outlet);
-  const fillPct = breakerWatt > 0 ? Math.min(100, (res.watt / breakerWatt) * 100) : 0;
-  const limitPct = breakerWatt > 0 && outlet.maxWatt > 0 ? Math.min(100, (outlet.maxWatt / breakerWatt) * 100) : null;
+  const fillPct = Math.min(100, res.pctOfBreaker);
+  const limitPct = res.targetPct;
 
   const list = project.fixtures.filter((f) =>
     filter.trim() ? f.name.toLowerCase().includes(filter.trim().toLowerCase()) : true,

@@ -15,6 +15,12 @@ npm run dev
 
 Läuft dann auf <http://localhost:5180>.
 
+```bash
+npm test
+```
+
+prüft Rechenkern, Verteiler-Logik und Vorlagen.
+
 ## Aufbau
 
 | Ebene | Bedeutung |
@@ -35,9 +41,9 @@ Absicherung, Ziel-Maximum und ggf. Bestückung wie ein Plugbox-Abgang.
 - **Unterverteiler**: an einen direkten Ausgang lässt sich per **↳ Vt** ein weiterer Verteiler anschließen
   (beliebig tief, z. B. 125 A → 63 A → 32 A mit Schuko). Dessen Last zählt auf den Abgang des
   Elternverteilers (nicht doppelt); Zuleitung und Budget des Unterverteilers kommen aus der
-  Absicherung dieses Ausgangs. Überlastet ein Unterverteiler seinen Ausgang, meldet das der Abgang.
+  Absicherung dieses Ausgangs und folgen ihr, solange sie nicht von Hand geändert wurden. Überlastet ein Unterverteiler seinen Ausgang, meldet das der Abgang.
 - **Vorlagen**: **+ Verteiler ▾** legt Verteiler aus Vorlagen an (Plugbox-Verteiler, 125/63/32/16 A, leer).
-  Mit ☆ am Verteiler speicherst du die aktuelle Ausgangs-Zusammenstellung als eigene Vorlage; sie liegt
+  Mit ☆ am Verteiler speicherst du die aktuelle Ausgangs-Zusammenstellung samt Plugboxen, Absicherungen und Phasen als eigene Vorlage; sie liegt
   im Projekt und ist damit auch für alle Bearbeiter eines Online-Projekts da.
 
 Abgänge bekommen ihre Netzphase automatisch nach dem Muster 1&4 → L1, 2&5 → L2, 3&6 → L3;
@@ -56,9 +62,14 @@ sie lässt sich pro Abgang überschreiben (Klick auf das Phasen-Badge).
 ## Rechenwege
 
 - Strom: `I = P / (U · cos φ)`, cos φ projektweit (Standard 0,95) oder je Verbrauchertyp.
-- Spannungsfall Drehstrom (≥ 4 Adern): `ΔU = √3 · L · I · cos φ / (κ · A)`, bezogen auf `√3 · U`.
-- Spannungsfall Wechselstrom (≤ 3 Adern): `ΔU = 2 · L · I · cos φ / (κ · A)`, bezogen auf `U`.
-- Gerechnet wird mit dem Strom der höchstbelasteten Phase der Plugbox (ungünstigster Fall).
+- Spannungsfall wird aus Wirkstrom `Ia = P / U` und Blindstrom `Ib = √(I² − Ia²)` je Phase gerechnet, mit
+  `R = L / (κ · A)`, bezogen auf `U` (L–N):
+  - Drehstrom (≥ 4 Adern): Außenleiter plus Rückstrom im Neutralleiter,
+    `ΔU = R · (2·Ia_p − (Ia_q + Ia_r)/2 + √3/2 · |Ib_q − Ib_r|)` für jede Phase, die ungünstigste zählt.
+    Symmetrisch belastet ist das `R · Ia`, bei nur einer belasteten Phase das Doppelte.
+  - Einzeladern (Powerlock, „1 Ader“) gelten als Satz und rechnen wie Drehstrom.
+  - Wechselstrom (2 oder 3 Adern): `ΔU = 2 · R · ΣIa` – die ganze Box liegt auf einer Phase.
+  - Nicht enthalten: Leitungsinduktivität und Oberschwingungen im Neutralleiter.
 - κ = 56 m/(Ω·mm²) für Kupfer bei 20 °C; betriebswarm ist 48 der konservativere Wert
   (in den Einstellungen änderbar).
 
@@ -116,7 +127,7 @@ angezeigt.
 
 ### Erweiterung: Labels
 
-`exportPlanPdf(project, save)` in [src/lib/pdf.ts](src/lib/pdf.ts) gibt das jsPDF-Dokument zurück.
+`await exportPlanPdf(project, save)` in [src/lib/pdf.ts](src/lib/pdf.ts) gibt das jsPDF-Dokument zurück.
 Ein Label-Export (Beschriftung für Plugboxen und Abgänge) lässt sich daneben als zweite Funktion
 im selben Modul aufsetzen – Namen, Phase, Bestückung und Leistung je Abgang liefert
 `calcProject()` aus [src/lib/calc.ts](src/lib/calc.ts) bereits fertig.
@@ -130,6 +141,8 @@ src/
   lib/calc.ts           Leistung, Strom, Phasenbilanz, Spannungsfall, Hinweise
   lib/defaults.ts       Startprojekt, Verbraucher- und Kabelbibliothek, Verteiler-Vorlagen
   lib/pdf.ts            PDF-Export
+  lib/pdfFonts.ts       Eingebettete PDF-Schrift (Liberation Sans, SIL OFL)
   lib/projectFile.ts    Speichern / Öffnen der Projektdatei
   components/           Oberfläche
+  **/*.test.ts          Tests (Vitest)
 ```
